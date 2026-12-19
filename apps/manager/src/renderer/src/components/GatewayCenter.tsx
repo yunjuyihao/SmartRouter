@@ -4,7 +4,6 @@ import {
   App as AntApp,
   Button,
   Card,
-  Checkbox,
   Descriptions,
   Drawer,
   Empty,
@@ -97,8 +96,8 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
   const [issuing, setIssuing] = useState(false);
   const [projects, setProjects] = useState<CloudProjectView[]>();
   const [busy, setBusy] = useState(false);
-  /** Key ID 列太宽，表格挤不下会错位，默认不显示 */
-  const [showKeyIds, setShowKeyIds] = useState(false);
+  /** Key ID 太长，不放进表格（挤不下会错位），点"Key ID"按钮在弹窗里列出 */
+  const [keyIdsOpen, setKeyIdsOpen] = useState(false);
   const run = async (fn: () => Promise<unknown>, ok?: string) => {
     setBusy(true);
     try {
@@ -180,7 +179,7 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
       {usable && (
         <Card size="small" title={`Key（${keys.filter((k) => !k.revokedAt).length} 把有效）`} extra={
             <Space>
-              <Checkbox checked={showKeyIds} onChange={(e) => setShowKeyIds(e.target.checked)}>显示 Key ID</Checkbox>
+              <Button onClick={() => setKeyIdsOpen(true)} disabled={!keys.length}>Key ID</Button>
               <Button type="primary" onClick={() => setIssuing(true)}>签发 Key</Button>
             </Space>
           }
@@ -192,7 +191,6 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
             pagination={false}
             locale={{ emptyText: '还没有 Key' }}
             columns={[
-              ...(showKeyIds ? [{ title: 'Key ID', dataIndex: 'id', render: (v: string) => <Typography.Text code>{v}</Typography.Text> }] : []),
               { title: '备注', dataIndex: 'note', render: (v: string, k) => <NoteEditor value={v} onSave={(note) => run(() => api.gateway.updateKey(server.id, k.id, { note }))} /> },
               { title: '状态', render: (_, k) => (k.revokedAt ? <Tag color="red">已撤销</Tag> : <Tag color="green">有效</Tag>) },
               {
@@ -238,6 +236,19 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
               },
             ]}
           />
+          <Modal open={keyIdsOpen} title="Key ID" footer={null} onCancel={() => setKeyIdsOpen(false)} width={640}>
+            <Table<GatewayKeyView>
+              size="small"
+              rowKey="id"
+              dataSource={keys}
+              pagination={false}
+              columns={[
+                { title: '备注', dataIndex: 'note', render: (v: string) => v || <Typography.Text type="secondary">（无备注）</Typography.Text> },
+                { title: 'Key ID', dataIndex: 'id', render: (v: string) => <Typography.Text code copyable={{ tooltips: ['复制', '已复制'] }}>{v}</Typography.Text> },
+                { title: '状态', width: 72, render: (_, k) => (k.revokedAt ? <Tag color="red">已撤销</Tag> : <Tag color="green">有效</Tag>) },
+              ]}
+            />
+          </Modal>
         </Card>
       )}
 
@@ -294,7 +305,11 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
 
 function NoteEditor({ value, onSave }: { value: string; onSave(v: string): void }) {
   return (
-    <Typography.Text editable={{ onChange: (v) => v !== value && onSave(v.slice(0, 120)), tooltip: '修改备注' }}>
+    <Typography.Text
+      style={{ maxWidth: 120 }}
+      ellipsis={{ tooltip: value || undefined }}
+      editable={{ onChange: (v) => v !== value && onSave(v.slice(0, 120)), tooltip: '修改备注', text: value }}
+    >
       {value || '（无备注）'}
     </Typography.Text>
   );
@@ -629,9 +644,9 @@ function UsageCard({ serverId }: { serverId: string }) {
         <>
           {data.codex ? (
             <Descriptions size="small" column={data.agy ? 3 : 2}>
-              <Descriptions.Item label="Claude 费用">{yuan(data.totals.costCny)}<Typography.Text type="secondary">（{tok(all(data.totals))} tokens · {data.totals.requests} 次）</Typography.Text></Descriptions.Item>
-              <Descriptions.Item label="Codex 费用">{yuan(data.codex.totals.costCny)}<Typography.Text type="secondary">（{tok(all(data.codex.totals))} tokens · {data.codex.totals.requests} 次）</Typography.Text></Descriptions.Item>
-              {data.agy && <Descriptions.Item label="Antigravity 费用">{yuan(data.agy.totals.costCny)}<Typography.Text type="secondary">（{tok(all(data.agy.totals))} tokens · {data.agy.totals.requests} 次）</Typography.Text></Descriptions.Item>}
+              <Descriptions.Item label="Claude 费用">{yuan(data.totals.costCny)}</Descriptions.Item>
+              <Descriptions.Item label="Codex 费用">{yuan(data.codex.totals.costCny)}</Descriptions.Item>
+              {data.agy && <Descriptions.Item label="Antigravity 费用">{yuan(data.agy.totals.costCny)}</Descriptions.Item>}
             </Descriptions>
           ) : (
             <Descriptions size="small" column={3}>
@@ -655,10 +670,14 @@ function UsageCard({ serverId }: { serverId: string }) {
             columns={[
               {
                 title: 'Key',
+                width: 140,
                 render: (_, r) =>
                   r.first && (
                     <Space direction="vertical" size={0}>
-                      <Space>{r.key.note || <Typography.Text code>{r.key.id}</Typography.Text>}{r.key.revoked && <Tag color="red">已撤销</Tag>}</Space>
+                      <Space size={4}>
+                        <Typography.Text style={{ maxWidth: 120 }} ellipsis={{ tooltip: r.key.note || r.key.id }}>{r.key.note || r.key.id}</Typography.Text>
+                        {r.key.revoked && <Tag color="red">已撤销</Tag>}
+                      </Space>
                       {r.key.usageResetAt && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{new Date(r.key.usageResetAt).toLocaleString()} 归零后</Typography.Text>}
                     </Space>
                   ),
