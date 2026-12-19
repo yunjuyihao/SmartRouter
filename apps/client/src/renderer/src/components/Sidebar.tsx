@@ -591,7 +591,7 @@ function TodayUsage({ onOpen, codex: hasCodex, agy: hasAgy }: { onOpen(): void; 
   // 服务器上有 Codex（Antigravity），或今天用过：与 Claude 并排，否则只有 Claude
   const showCodex = Boolean(codex) && (hasCodex || Boolean(codex?.requests));
   const showAgy = Boolean(agy) && (hasAgy || Boolean(agy?.requests));
-  const vendors = [showCodex ? 'Codex 按 OpenAI 的价格' : '', showAgy ? 'Antigravity 里的 Claude 模型按 Anthropic 的价格（Gemini 暂未计价）' : ''].filter(Boolean);
+  const vendors = [showCodex ? 'Codex 按 OpenAI 的价格' : '', showAgy ? 'Antigravity 里的 Gemini 模型按 Google、Claude 模型按 Anthropic 的价格' : ''].filter(Boolean);
   const detail = (label: string, x: UsageTotals) => (
     <div>
       {label}：{yuan(x.costCny)} · {tokens(sum(x))} tokens · {x.requests} 次

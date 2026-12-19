@@ -8,8 +8,8 @@ import { screen, shell } from 'electron';
 import type { CloudLoginView, JobView, ServerInfoView } from '@shared/types';
 import type { Fleet } from './fleet';
 
-/** 部署步骤：原 Safe Code 的步骤（不含已删除的 SSH 终端密钥一项），加上单独的"安装 Codex"。 */
-export const DEPLOY_STEPS = ['account', 'localization', 'desktop', 'chrome', 'input', 'claude', 'cloud', 'codex'] as const;
+/** 部署步骤：原 Safe Code 的步骤（不含已删除的 SSH 终端密钥一项），加上单独的"安装 Codex""安装 Antigravity"。 */
+export const DEPLOY_STEPS = ['account', 'localization', 'desktop', 'chrome', 'input', 'claude', 'cloud', 'codex', 'agy'] as const;
 /** 也走部署端后台任务、但不在部署列表里的操作：卸载输入法，维护模块的"检查并更新 GPT 模型"。 */
 const OTHER_JOBS = ['input_remove', 'codex_models'] as const;
 export type DeployStep = (typeof DEPLOY_STEPS)[number] | (typeof OTHER_JOBS)[number];

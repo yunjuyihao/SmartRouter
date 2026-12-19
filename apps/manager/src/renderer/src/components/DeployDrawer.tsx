@@ -7,7 +7,7 @@ import { JobLog } from './JobLog';
 const api = window.claudefans;
 const clean = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
-/** 部署步骤：原 Safe Code 的步骤，CloudCLI 一步额外安装 python3-websocket；Codex 单独一步。检查并更新 GPT 模型在维护模块。 */
+/** 部署步骤：原 Safe Code 的步骤，CloudCLI 一步额外安装 python3-websocket；Codex、Antigravity 各单独一步。检查并更新 GPT 模型在维护模块。 */
 const STEPS = [
   { id: 'account', title: '更新系统并设置工作用户', desc: '先完成系统更新，再创建开发账户和配置机器名称。' },
   { id: 'localization', title: '本土化设置', desc: '选择服务器所在地的时区与系统语言。' },
@@ -20,6 +20,11 @@ const STEPS = [
     id: 'codex',
     title: '安装 Codex',
     desc: '直接安装 npm 上最新版的 Codex（约 400 MB，与 CloudCLI 共用一份），终端输入 codex 即可使用；装完实际运行一次确认。已装好且能正常运行时跳过（升级在维护模块）。装好后在服务器上运行 codex login 登录，再到维护模块"检查并更新 GPT 模型"。',
+  },
+  {
+    id: 'agy',
+    title: '安装 Antigravity',
+    desc: '用 Google 官方安装脚本给工作用户安装 Antigravity CLI（agy，约 400 MB，下载经 SHA-512 校验），之后它自己在后台更新；已装好时跳过。装好后在远程桌面的终端输入 agy，用 Google 账号登录一次，网关即可调用（不用重启网关）。',
   },
 ] as const;
 
@@ -118,7 +123,7 @@ export function DeployDrawer({ server, open, onClose }: { server: ServerView; op
                 >
                   <List.Item.Meta
                     avatar={<Checkbox disabled={running || (s.id !== 'account' && !accountReady && !selected.includes('account'))} checked={selected.includes(s.id)} onChange={(e) => setSelected((v) => (e.target.checked ? [...v, s.id] : v.filter((x) => x !== s.id)))} />}
-                    title={<Space>{ok ? <CheckCircleFilled style={{ color: '#52c41a' }} /> : <ClockCircleOutlined style={{ color: '#bbb' }} />}{s.title}{ok && <Tag color="green">已完成</Tag>}</Space>}
+                    title={<Space>{ok ? <CheckCircleFilled style={{ color: '#52c41a' }} /> : <ClockCircleOutlined style={{ color: '#bbb' }} />}{s.title}{ok && <Tag color="green">已完成</Tag>}{s.id === 'agy' && ok && info.agyLoggedIn === false && <Tag color="orange">未登录</Tag>}</Space>}
                     description={s.desc}
                   />
                 </List.Item>

@@ -160,7 +160,7 @@ export interface CodexUsageView {
   unpricedModels?: string[];
 }
 
-/** Antigravity 的用量（网关 0.35.0 起）：经 agy 用的 Claude 模型按 Claude 价格折算，Gemini 暂不计价；结构同 Codex */
+/** Antigravity 的用量（网关 0.35.0 起）：Gemini 模型按 Gemini API 价格、Claude 模型按 Claude API 价格折算（Gemini 从 0.36.0 起计价）；结构同 Codex */
 export type AgyUsageView = CodexUsageView;
 
 /** CloudCLI 网页账户（维护模块显示） */
@@ -212,6 +212,9 @@ export interface ServerInfoView {
   codexModels?: string[];
   codexModelsAt?: number | null;
   codexModelsVersion?: string;
+  /** 工作用户的 agy 版本、是否已用 Google 账号登录（部署端 2.1 起） */
+  agyVersion?: string;
+  agyLoggedIn?: boolean;
   desktopReady: boolean;
   activeJobs: Array<{ jobId: string; operation: string }>;
 }

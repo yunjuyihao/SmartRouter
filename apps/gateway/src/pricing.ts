@@ -104,16 +104,28 @@ export function priceOpenAiNanos(model: string, t: Tokens): number | null {
 }
 
 /**
- * Antigravity（agy）的 Gemini 模型价格，单位：纳美元 / token，顺序为 输入、输出、缓存读取。
- * agy 里的模型（Gemini Neon、Carbon、Helium、Hydrogen、Orchestrator）还没有对应的公开 API 价格，暂时留空：
- * 这些用量照常统计 token，费用记 0 并在用量面板里标为"未计价"。有了价格后按模型名（不带 -low/-high 等后缀）补在这里。
+ * Antigravity（agy）里 Gemini 模型按 Gemini API 官方标准价（付费档）计，2026-12-19 核对：https://ai.google.dev/gemini-api/docs/pricing
+ * 单位：纳美元 / token，顺序为 输入、输出（含思考）、缓存读取。Gemini 4 现在只有隐式缓存、没有缓存写入费，缓存写入按输入价计。
+ * agy 报的用量（2026-12-19 实测）：inputTokens 不含命中缓存的部分，outputTokens 已含思考 token，三者相加等于 totalTokens，所以直接相乘即可。
  */
-const GEMINI_RATES: Record<string, readonly [number, number, number]> = {};
+const GEMINI_RATES: Record<string, readonly [number, number, number]> = {
+  'gemini-4-carbon': [4000, 20000, 200],
+  'gemini-4-neon': [3000, 15000, 150],
+  'gemini-4-hydrogen': [1500, 7500, 75],
+  'gemini-helium': [1500, 7500, 75],
+};
+/** Orchestrator 没有单独的 API 价格：按它跑的底层模型计（agy 里显示为 Orchestrator (Neon) / Orchestrator (Carbon)） */
+GEMINI_RATES['gemini-pro-orchestrator-neon'] = GEMINI_RATES['gemini-4-neon']!;
+GEMINI_RATES['gemini-pro-orchestrator'] = GEMINI_RATES['gemini-4-carbon']!;
 
-/** 按标准价估算 Antigravity 一次请求的费用（纳美元）：其中的 Claude 模型按 Claude API 价格；未知模型返回 null。 */
+/** agy 的模型名：去掉思考强度后缀（gemini-4-neon-high → gemini-4-neon）。 */
+export const agyModelKey = (model: string) => model.replace(/-(none|low|medium|high|xhigh|max)$/, '');
+
+/** 按 API 标准价估算 Antigravity 一次请求的费用（纳美元）：其中的 Claude 模型按 Claude API 价格；未知模型返回 null。 */
 export function priceAgyNanos(model: string, t: Tokens): number | null {
-  if (model.startsWith('claude-')) return priceNanos(model, t);
-  const rates = GEMINI_RATES[model];
+  const key = agyModelKey(model);
+  if (key.startsWith('claude-')) return priceNanos(key, t);
+  const rates = GEMINI_RATES[key];
   if (!rates) return null;
   const [inp, out, read] = rates;
   return (t.input + t.cacheWrite) * inp + t.output * out + t.cacheRead * read;

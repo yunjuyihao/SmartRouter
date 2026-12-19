@@ -112,7 +112,7 @@ export function UsageOverview({ open, servers, onClose }: { open: boolean; serve
         style={{ marginTop: 12 }}
         type="info"
         showIcon
-        message="Claude 按 Anthropic、Codex 按 OpenAI 的官方 API 标准价折算，Antigravity 里的 Claude 模型按 Anthropic 的价格（Gemini 暂未计价），汇率固定 1 美元 = 7 元。只统计划给各 Key 的项目；实际用的是订阅，并不按此计费。缓存命中率 = 缓存读 ÷ 全部输入（输入 + 缓存读 + 缓存写）。联网搜索、图片生成按次计费、没有 token，只在按费用占比时出现。"
+        message="Claude 按 Anthropic、Codex 按 OpenAI 的官方 API 标准价折算，Antigravity 里的 Gemini 模型按 Google、Claude 模型按 Anthropic 的价格，汇率固定 1 美元 = 7 元。只统计划给各 Key 的项目；实际用的是订阅，并不按此计费。缓存命中率 = 缓存读 ÷ 全部输入（输入 + 缓存读 + 缓存写）。联网搜索、图片生成按次计费、没有 token，只在按费用占比时出现。"
       />
     </Modal>
   );

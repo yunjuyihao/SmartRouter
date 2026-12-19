@@ -6,6 +6,7 @@
 不移植：SOCKS 开发模式、旧网关、目录挂载、CloudCLI 公网开放。
 SmartRouter 新增：安装 CloudCLI 时自动创建网页账户（密码只存 root 可读的状态文件，管理端维护模块里查看），
 部署模块单独一步"安装 Codex"（直接装最新版，终端输入 codex），维护模块"检查并更新 GPT 模型"负责升级和模型清单。
+部署模块"安装 Antigravity"：用 Google 官方安装脚本给工作用户装 agy（之后它自己后台更新），网关直接通过 agy acp 调用。
 """
 import fcntl,hashlib,ipaddress,json,os,pwd,re,secrets,shutil,subprocess,sys,time,tempfile
 from pathlib import Path
@@ -25,7 +26,7 @@ def error_code(error):
     if isinstance(error,subprocess.TimeoutExpired):return 'timeout'
     return 'operation_failed'
 
-LONG_OPERATIONS={'account','localization','desktop','chrome','input','input_remove','claude','ssh','cloud','codex','codex_models'}
+LONG_OPERATIONS={'account','localization','desktop','chrome','input','input_remove','claude','ssh','cloud','codex','codex_models','agy'}
 INPUT_PACKAGES=['fcitx5','fcitx5-pinyin','fcitx5-frontend-gtk3','fcitx5-frontend-qt5']
 INPUT_AUTOSTART='.config/autostart/fcitx5.desktop'
 INPUT_DESKTOP='[Desktop Entry]\nType=Application\nName=Fcitx5\nExec=fcitx5 -d\nTerminal=false\n'
@@ -345,6 +346,7 @@ def inspect():
     pub=user_read('.ssh/authorized_keys') if account_ok else ''
     pinyin=account_ok and package_installed('fcitx5-pinyin')
     managed_input=account_ok and (user_read(INPUT_AUTOSTART)==INPUT_DESKTOP or owns_pinyin())
+    agy_version=version(h/AGY_BIN) if account_ok else ''
     statuses={
       'account':account_ok and bool(a.get('hostname')) and a['hostname']==os.uname().nodename,
       'localization':localized,
@@ -355,6 +357,7 @@ def inspect():
       'ssh':bool('safe-code-' in pub),
       'codex':codex_installed(),
       'codex_models':bool(codex_state().get('models')) and codex_state().get('codexVersion')==package_version('@openai/codex'),
+      'agy':bool(agy_version),
     }
     # 只列出服务商分配的公网 IPv4：排除私有地址，以及 WireGuard/Docker 等虚拟网卡上的地址
     virtual=('wg','tun','tap','docker','br-','veth','virbr','lo','tailscale','zt')
@@ -382,6 +385,7 @@ def inspect():
       'claudeVersion':version(h/'.local/bin/claude'),'desktopReady':statuses['desktop'],
       'cloudReady':active('safe-code-cloudcli'),
       'codexVersion':package_version('@openai/codex'),'codexModels':codex_state().get('models') or [],'codexModelsAt':codex_state().get('at'),'codexModelsVersion':codex_state().get('codexVersion',''),
+      'agyVersion':agy_version,'agyLoggedIn':account_ok and (h/AGY_TOKEN).is_file(),
       'rebootRequired':Path('/var/run/reboot-required').exists(),'inputManaged':managed_input,'inputPinyinInstalled':pinyin,
       'ipPolicy':policy,'activeJobs':active_jobs() if os.geteuid()==0 else []}
 
@@ -629,6 +633,41 @@ def setup_claude(options):
     user_files('append_unique','.profile',content='export PATH="$HOME/.local/bin:$PATH"',mode=0o644)
     setup_claude_defaults()
     log(value+'；请由本人完成 Claude 账号授权。')
+
+AGY_INSTALL_URL='https://antigravity.google/cli/install.sh'
+AGY_BIN='.local/bin/agy'
+AGY_TOKEN='.gemini/antigravity-cli/antigravity-oauth-token-unified'
+AGY_LOGIN_HINT='在维护模块打开远程桌面，开终端输入 agy，按提示用 Google 账号登录（只需一次）'
+
+def setup_agy(options):
+    """部署模块"安装 Antigravity"：已装好就跳过（agy 自己在后台更新）；没装就以工作用户身份运行官方安装脚本。"""
+    a=account();apt(['curl','ca-certificates','tar'])
+    current=version(home()/AGY_BIN)
+    if current:
+        log('Antigravity CLI（agy）'+current+' 已安装，跳过；它会在使用时自动更新。')
+    else:
+        if (home()/AGY_BIN).exists():
+            # 文件在但运行不了（下载中断等）：删掉重装，安装脚本看到旧文件会直接退出
+            run(['runuser','-u',a['username'],'--','rm','-f','--',str(home()/AGY_BIN)])
+            log('agy 程序损坏，删除后重新安装…')
+        if shutil.disk_usage(str(home())).free<1024**3:raise OperationError('disk_full','服务器剩余磁盘不足 1 GB，装不下 Antigravity（程序约 400 MB），请清理后重试。')
+        with tempfile.TemporaryDirectory(prefix='agy-install-',dir='/opt/safe-code') as directory:
+            script=Path(directory)/'install.sh'
+            log('正在下载 Antigravity 官方安装脚本…')
+            run(['curl','-fsSL','--proto','=https','--tlsv1.2','--retry','2','-o',str(script),AGY_INSTALL_URL],timeout=60)
+            text=script.read_text(errors='replace')
+            if not text.startswith('#!') or 'sha512' not in text or 'agy' not in text:raise RuntimeError('下载到的不是 Antigravity 安装脚本，已停止安装。')
+            # 脚本只读，工作用户能执行但改不了
+            script.chmod(0o444);Path(directory).chmod(0o755)
+            entry=pwd.getpwnam(a['username'])
+            log('正在为工作用户安装 Antigravity CLI（约 400 MB，网络慢时需要几分钟）…')
+            stream(['runuser','-u',a['username'],'--','env','-i','HOME='+entry.pw_dir,'PATH=/usr/bin:/bin','LANG=C.UTF-8','SHELL=/bin/bash','bash',str(script)])
+        current=version(home()/AGY_BIN)
+        if not current:raise RuntimeError('Antigravity 安装后未找到能运行的 agy 程序。')
+        log('Antigravity CLI（agy）'+current+' 已就绪，终端输入 agy 即可使用。')
+    user_files('append_unique','.profile',content='export PATH="$HOME/.local/bin:$PATH"',mode=0o644)
+    if (home()/AGY_TOKEN).is_file():log('Antigravity 已登录 Google 账号，网关可直接使用。')
+    else:log('首次使用请'+AGY_LOGIN_HINT+'。按 Google 条款，Antigravity 只能给你自己的 Key 用。')
 
 # 所有 Claude 项目的默认值（写在工作用户的 ~/.claude/settings.json，对所有项目生效）：
 # 上下文到 300k 时自动压缩，提示缓存 5 分钟。只补没有的项，用户自己改过的保留。
@@ -1202,7 +1241,7 @@ def main():
             if op=='ip_commit':result(network.commit(options['token']));return
             if op=='ip_rollback':result(network.rollback(options['token']));return
             raise RuntimeError('未知网络操作。')
-        mapping={'account':setup_account,'localization':setup_locale,'desktop':setup_desktop,'chrome':setup_chrome,'input':setup_input,'input_remove':remove_input,'claude':setup_claude,'cloud':setup_cloud,'codex':setup_codex,'codex_models':setup_codex_models}
+        mapping={'account':setup_account,'localization':setup_locale,'desktop':setup_desktop,'chrome':setup_chrome,'input':setup_input,'input_remove':remove_input,'claude':setup_claude,'cloud':setup_cloud,'codex':setup_codex,'codex_models':setup_codex_models,'agy':setup_agy}
         if op not in mapping:raise RuntimeError('未知部署操作。')
         log('开始部署：'+op)
         if (op=='account' and not read_config()) or op in ['localization','desktop','chrome','input','claude','cloud']:

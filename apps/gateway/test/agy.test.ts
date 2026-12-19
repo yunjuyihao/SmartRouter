@@ -216,16 +216,31 @@ describe('AgyRuntime', () => {
     agy.close();
   });
 
-  it('prices Claude models used through agy, and leaves Gemini unpriced', () => {
-    const base = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, ts: Date.now() };
-    const s = summarize(
-      [
-        { ...base, id: '1', model: 'claude-opus-5-5', provider: 'agy' },
-        { ...base, id: '2', model: 'gemini-4-neon', provider: 'agy' },
-      ],
-      { days: 1, rate: 7, tzOffsetMinutes: -480 },
-    );
-    expect(s.totals.costUsd).toBeCloseTo(4);
-    expect(s.unpricedModels).toEqual(['gemini-4-neon']);
+  it('prices agy usage at API list prices: Gemini at Gemini API rates, Claude at Claude API rates', () => {
+    const base = { output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, ts: Date.now(), provider: 'agy' as const };
+    const M = 1_000_000;
+    const cost = (model: string, t: Partial<typeof base> & { input?: number }) => summarize([{ ...base, input: 0, ...t, id: '1', model }], { days: 1, rate: 7, tzOffsetMinutes: -480 });
+    expect(cost('claude-opus-5-5', { input: M }).totals.costUsd).toBeCloseTo(4);
+    // Gemini 4 Neon：输入 $3、输出（含思考）$15、缓存读取 $0.15 / 百万 token
+    expect(cost('gemini-4-neon', { input: M, output: M, cacheRead: M }).totals.costUsd).toBeCloseTo(3 + 15 + 0.15);
+    expect(cost('gemini-4-carbon', { input: M, output: M, cacheRead: M }).totals.costUsd).toBeCloseTo(4 + 20 + 0.2);
+    expect(cost('gemini-4-hydrogen', { input: M, output: M }).totals.costUsd).toBeCloseTo(1.5 + 7.5);
+    expect(cost('gemini-helium', { output: M }).totals.costUsd).toBeCloseTo(7.5);
+    // 带思考强度后缀、Orchestrator 按底层模型
+    expect(cost('gemini-4-neon-high', { input: M }).totals.costUsd).toBeCloseTo(3);
+    expect(cost('gemini-pro-orchestrator', { input: M }).totals.costUsd).toBeCloseTo(4);
+    expect(cost('gemini-pro-orchestrator-neon', { input: M }).totals.costUsd).toBeCloseTo(3);
+    const unknown = cost('gemini-9-mystery', { input: M });
+    expect(unknown.totals.costUsd).toBe(0);
+    expect(unknown.unpricedModels).toEqual(['gemini-9-mystery']);
+  });
+
+  it('records usage under the model agy actually used when the client did not pick one', async () => {
+    const { agy, next } = setup();
+    const s = agy.create('/work/p9');
+    expect(send(agy, s.id, 'hi', { model: undefined })).toBe(true);
+    await next((f) => f.kind === 'complete');
+    expect(agy.records(['/work/p9'])).toMatchObject([{ model: 'gemini-4-hydrogen' }]);
+    agy.close();
   });
 });

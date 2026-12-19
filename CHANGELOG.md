@@ -2,6 +2,32 @@
 
 版本规则：管理端、电脑客户端、安卓版三端共用一个版本号，从 1.0 开始，每次更新小数点后第一位加一（1.1、1.2……）。网关有自己的版本号，每次网关有改动都往前加一（0.13.0 → 0.14.0……）。
 
+## 2.1
+
+| 组件 | 版本 | 安装包 |
+| --- | --- | --- |
+| SmartRouter Manager（管理端，Windows） | 2.1 | `SmartRouter-Manager-Setup-2.1.0.exe`（内含网关 0.36.0） |
+| SmartRouter Client（电脑客户端，Windows） | 2.1 | `SmartRouter-Client-Setup-2.1.0.exe` |
+| SmartRouter 安卓版 | 2.1 | `SmartRouter-Android-2.1.0.apk` |
+| 网关 | 0.36.0 | 由管理端升级 |
+
+2.0 没有单独发布，2.1 包含 2.0 的全部内容（见下方 2.0）。三端都装 2.1，装好管理端后给各服务器点"更新网关"（升到 0.36.0）。
+
+- **Antigravity 按 API 价格计费**（更新网关后生效）：agy 里的 Gemini 模型按 Gemini API 官方标准价折算，与 Claude Code、Codex 一样换算成人民币。每百万 token 的价格：
+
+  | 模型 | 输入 | 输出 | 缓存命中 |
+  | --- | --- | --- | --- |
+  | `gemini-4-carbon` | $4 | $20 | $0.20 |
+  | `gemini-4-neon` | $3 | $15 | $0.15 |
+  | `gemini-4-hydrogen` | $1.50 | $7.50 | $0.075 |
+  | `gemini-helium` | $1.50 | $7.50 | $0.075 |
+
+  - Orchestrator 没有单独的 API 价格，按它底层的模型计（`gemini-pro-orchestrator` 按 Carbon，`gemini-pro-orchestrator-neon` 按 Neon）。agy 里的 Claude 模型照旧按 Claude API 价格计。
+  - 费用是看用量时按 token 现算的，所以以前已经记下的 Gemini 用量也会一起补上金额。
+  - 新建对话时没选模型（用 agy 的默认模型）的，以前记成"agy"、无法计价；现在记成 agy 实际用的模型。
+- **部署模块新增"安装 Antigravity"**：用 Google 官方安装脚本给工作用户装 agy（下载经 SHA-512 校验），装好后它会自己在后台更新；已装好时跳过。装完在远程桌面的终端输入 `agy`，用 Google 账号登录一次即可。已安装但还没登录的服务器，这一步旁边会标"未登录"。网关会自动发现新装的 agy，不用重启网关。
+- **网关管理的 Key 列表不再错位**：Key ID 一列默认隐藏，要看时勾选右上角的"显示 Key ID"。
+
 ## 2.0
 
 | 组件 | 版本 | 安装包 |
@@ -18,8 +44,8 @@
   - 网关直接对接服务器上的 `agy acp`，不经过 CloudCLI。一个 agy 进程同时承载多个对话，闲置 15 分钟自动退出，下次用时再启动并接上原对话。
   - 管理端：Key 权限从两个图标变成三个，可以单独开关 Antigravity，默认开通，和 Claude、Codex 一样；并发与排队多了一组 Antigravity；服务器面板显示 Antigravity 各模型组的 5 小时与本周额度；用量统计、网关管理的 Token 用量都分成三家。
   - 客户端：侧栏的今日用量、额度条加上 Antigravity（按模型组各一行）；用量面板多了 Antigravity 一栏。
-  - 服务器上要先装好 agy 并登录（部署模块暂时还没有这一步）。没有 agy 的服务器照常使用，只是选不了 Antigravity。
-  - Gemini 模型还没有公开的 API 价格，用量照常统计 token，费用显示为"未计价"；agy 里的 Claude 模型按 Claude API 价格计。
+  - 服务器上要先装好 agy 并登录（2.1 起部署模块有这一步）。没有 agy 的服务器照常使用，只是选不了 Antigravity。
+  - 2.0 时 Gemini 模型的费用显示为"未计价"，2.1 起按 Gemini API 价格计（见 2.1）；agy 里的 Claude 模型按 Claude API 价格计。
   - 按 Antigravity 的使用条款，订阅不能多人共用，请只给自己的 Key 开通 Antigravity。
 - **大幅减少带图片的 Claude Code 对话的流量**（只需更新网关）：Claude Code 对话记录里的图片是整张存的，以前每轮对话结束客户端刷新记录时都会把图片再下载一遍。贴过几张截图的对话，每轮都要多下几 MB；图片多的对话，一轮能多下几十 MB。现在对话记录里只给图片地址，每张图片只在第一次显示时下载一次。刚发出的图片直接用本机的预览，不再下载。旧版客户端连新网关同样生效。
 - **软件名改为英文**：管理端叫 SmartRouter Manager，电脑客户端叫 SmartRouter Client。安装包改名为 `SmartRouter-Manager-Setup-2.0.0.exe`、`SmartRouter-Client-Setup-2.0.0.exe`、`SmartRouter-Android-2.0.0.apk`。装过旧版的电脑继续用原来的数据目录（`%APPDATA%\SmartRouter管理端`、`%APPDATA%\SmartRouter客户端`），不用重新添加服务器或粘贴 Key。

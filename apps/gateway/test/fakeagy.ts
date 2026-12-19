@@ -87,7 +87,8 @@ export function fakeAgy(): FakeAgy {
           case 'session/new': {
             const sessionId = `acp-${++nextSession}`;
             known.add(sessionId);
-            return out({ id: m.id, result: { sessionId } });
+            // 和真的 agy 一样报当前设定（没指定模型时用量按它记）
+            return out({ id: m.id, result: { sessionId, configOptions: [{ id: 'model', currentValue: 'gemini-4-hydrogen' }, { id: 'thought_level', currentValue: 'high' }] } });
           }
           case 'session/load':
             if (!known.has(p.sessionId)) return out({ id: m.id, error: { code: -32002, message: 'session not found' } });

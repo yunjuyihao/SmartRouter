@@ -103,7 +103,7 @@ export interface UsageSummary {
   unpricedModels: string[];
   /** Codex 的用量（网关 0.24.0 起）：ChatGPT 订阅不按 token 计费，费用恒为 0。顶层各字段只含 Claude */
   codex?: Omit<UsageSummary, 'codex' | 'agy'>;
-  /** Antigravity 的用量（网关 0.35.0 起）：经 agy 用的 Claude 模型按 Claude 价格折算，Gemini 暂不计价 */
+  /** Antigravity 的用量（网关 0.35.0 起）：Gemini 模型按 Gemini API 价格、Claude 模型按 Claude API 价格折算（Gemini 从 0.36.0 起计价） */
   agy?: Omit<UsageSummary, 'codex' | 'agy'>;
 }
 

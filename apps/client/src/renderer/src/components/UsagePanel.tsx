@@ -89,7 +89,7 @@ export function UsagePanel({ open, onClose }: { open: boolean; onClose(): void }
             {codex
               ? `按 OpenAI 官方 API 标准价折算，汇率固定为 1 美元 = ${data.rate} 元。只统计这把 Key 名下的项目。Codex 实际使用服务器上登录的 ChatGPT 订阅，并不按此计费，这里的数字用于了解用量规模。`
               : agy
-              ? `经 Antigravity 使用的 Claude 模型按 Claude 官方 API 标准价折算（汇率固定为 1 美元 = ${data.rate} 元），Gemini 模型暂未计价。只统计这把 Key 名下的项目。Antigravity 实际使用服务器上登录的 Google 账号额度，并不按此计费，这里的数字用于了解用量规模。`
+              ? `经 Antigravity 使用的 Gemini 模型按 Gemini API、Claude 模型按 Claude API 的官方标准价折算（汇率固定为 1 美元 = ${data.rate} 元）。只统计这把 Key 名下的项目。Antigravity 实际使用服务器上登录的 Google 账号额度，并不按此计费，这里的数字用于了解用量规模。`
               : `按 Claude 官方 API 标准价折算，汇率固定为 1 美元 = ${data.rate} 元。只统计这把 Key 名下的项目。使用 Claude 订阅时实际并不按此计费，这里的数字用于了解用量规模。`}
           </Typography.Paragraph>
         </>

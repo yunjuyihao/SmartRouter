@@ -371,8 +371,9 @@ export class AgyRuntime {
   private readonly byAcp = new Map<string, Run>();
   private idleTimer: NodeJS.Timeout | undefined;
   private modelCache: { at: number; list: AgyModelOption[] } | undefined;
-  private readonly launcher: AcpLauncher | undefined;
-  readonly bin: string | undefined;
+  private launcher: AcpLauncher | undefined;
+  bin: string | undefined;
+  private lookedUpAt = Date.now();
 
   constructor(private readonly opts: AgyOptions) {
     this.dir = join(opts.stateDir, 'agy');
@@ -556,8 +557,17 @@ export class AgyRuntime {
 
   // ───────────── 服务器上的 agy ─────────────
 
+  /** 网关启动时还没装 agy（之后在部署模块装上）：隔 30 秒再找一次，装好后不用重启网关。 */
+  private locate() {
+    if (this.launcher || this.opts.launcher || this.opts.bin === false || Date.now() - this.lookedUpAt < 30_000) return;
+    this.lookedUpAt = Date.now();
+    this.bin = findAgy(this.opts.bin);
+    if (this.bin) this.launcher = spawnAgy(this.bin);
+  }
+
   /** 服务器上装没装 agy、登没登录。 */
   status(): { installed: boolean; authenticated: boolean } {
+    this.locate();
     if (!this.launcher) return { installed: false, authenticated: false };
     if (this.opts.launcher) return { installed: true, authenticated: true };
     const token = this.opts.tokenPath ?? join(homedir(), '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
@@ -566,6 +576,7 @@ export class AgyRuntime {
 
   private cli(args: string[], timeoutMs = 45_000): Promise<string> {
     if (this.opts.cli) return this.opts.cli(args);
+    this.locate();
     if (!this.bin) return Promise.reject(new Error('服务器上没有安装 Antigravity（agy）'));
     return new Promise((resolve, reject) => {
       execFile(this.bin!, args, { timeout: timeoutMs, maxBuffer: 1 << 20, env: childEnv(), cwd: homedir() }, (error, stdout, stderr) => {
@@ -593,6 +604,7 @@ export class AgyRuntime {
 
   /** 查一次额度（`agy usage`，不产生对话记录）。 */
   async quota(): Promise<AgyQuotaView | undefined> {
+    this.locate();
     if (!this.launcher) return undefined;
     try {
       return parseUsage(await this.cli(['usage']));
@@ -637,6 +649,7 @@ export class AgyRuntime {
   private ensure(): Promise<AcpConnection> {
     clearTimeout(this.idleTimer);
     if (this.conn && !this.conn.closed && this.ready) return this.ready;
+    this.locate();
     if (!this.launcher) return Promise.reject(new Error('服务器上没有安装 Antigravity（agy）'));
     this.loaded.clear();
     this.applied.clear();
@@ -816,6 +829,8 @@ export class AgyRuntime {
       const acpId = await this.open(conn, s);
       run.acpId = acpId;
       await this.configure(conn, acpId, input.model, input.effort);
+      // 客户端没指定模型：用量按 agy 当前实际用的模型记（否则记成"agy"，算不出费用）
+      if (!input.model) run.model = this.applied.get(acpId)?.model ?? run.model;
       if (run.aborted) return this.finish(run);
       let text = input.text;
       if (files.length) text += `\n\n用户上传的附件（服务器上的文件，请自行读取）：\n${files.map((f) => `- ${f.name}：${f.path}`).join('\n')}`;
@@ -847,7 +862,7 @@ export class AgyRuntime {
     if (s.acpId && this.loaded.has(s.acpId)) return s.acpId;
     if (s.acpId) {
       try {
-        await conn.request('session/load', { sessionId: s.acpId, cwd: s.projectPath, mcpServers: [] }, 120_000);
+        this.noteModel(s.acpId, await conn.request('session/load', { sessionId: s.acpId, cwd: s.projectPath, mcpServers: [] }, 120_000));
         this.loaded.add(s.acpId);
         return s.acpId;
       } catch (error) {
@@ -859,9 +874,20 @@ export class AgyRuntime {
     const created = await conn.request<{ sessionId?: string }>('session/new', { cwd: s.projectPath, mcpServers: [] }, 120_000);
     if (typeof created?.sessionId !== 'string' || !created.sessionId) throw new Error('agy 没有返回会话 ID');
     s.acpId = created.sessionId;
+    this.noteModel(s.acpId, created);
     this.save();
     this.loaded.add(s.acpId);
     return s.acpId;
+  }
+
+  /** 记下 agy 打开对话时报的当前模型（configOptions 里 id 为 model 的 currentValue）。 */
+  private noteModel(acpId: string, result: unknown) {
+    const opts = (result as { configOptions?: unknown } | undefined)?.configOptions;
+    const model = Array.isArray(opts) ? (opts as Array<{ id?: unknown; currentValue?: unknown }>).find((o) => o?.id === 'model')?.currentValue : undefined;
+    if (typeof model !== 'string' || !model) return;
+    const now = this.applied.get(acpId) ?? {};
+    now.model = model;
+    this.applied.set(acpId, now);
   }
 
   /** 设定模型与思考强度（和上次一样就不发）。设定失败不影响这一轮，按 agy 当前的设定继续。 */

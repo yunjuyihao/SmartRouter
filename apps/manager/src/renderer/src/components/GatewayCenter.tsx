@@ -4,6 +4,7 @@ import {
   App as AntApp,
   Button,
   Card,
+  Checkbox,
   Descriptions,
   Drawer,
   Empty,
@@ -96,6 +97,8 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
   const [issuing, setIssuing] = useState(false);
   const [projects, setProjects] = useState<CloudProjectView[]>();
   const [busy, setBusy] = useState(false);
+  /** Key ID 列太宽，表格挤不下会错位，默认不显示 */
+  const [showKeyIds, setShowKeyIds] = useState(false);
   const run = async (fn: () => Promise<unknown>, ok?: string) => {
     setBusy(true);
     try {
@@ -175,7 +178,13 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
       {usable && status.runtime && <LimitsCard limits={status.runtime.limits} onSave={(limits) => run(() => api.gateway.setLimits(server.id, limits), '限额已保存')} />}
 
       {usable && (
-        <Card size="small" title={`Key（${keys.filter((k) => !k.revokedAt).length} 把有效）`} extra={<Button type="primary" onClick={() => setIssuing(true)}>签发 Key</Button>}>
+        <Card size="small" title={`Key（${keys.filter((k) => !k.revokedAt).length} 把有效）`} extra={
+            <Space>
+              <Checkbox checked={showKeyIds} onChange={(e) => setShowKeyIds(e.target.checked)}>显示 Key ID</Checkbox>
+              <Button type="primary" onClick={() => setIssuing(true)}>签发 Key</Button>
+            </Space>
+          }
+        >
           <Table<GatewayKeyView>
             size="small"
             rowKey="id"
@@ -183,7 +192,7 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
             pagination={false}
             locale={{ emptyText: '还没有 Key' }}
             columns={[
-              { title: 'Key ID', dataIndex: 'id', render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
+              ...(showKeyIds ? [{ title: 'Key ID', dataIndex: 'id', render: (v: string) => <Typography.Text code>{v}</Typography.Text> }] : []),
               { title: '备注', dataIndex: 'note', render: (v: string, k) => <NoteEditor value={v} onSave={(note) => run(() => api.gateway.updateKey(server.id, k.id, { note }))} /> },
               { title: '状态', render: (_, k) => (k.revokedAt ? <Tag color="red">已撤销</Tag> : <Tag color="green">有效</Tag>) },
               {
@@ -691,7 +700,7 @@ function UsageCard({ serverId }: { serverId: string }) {
             ]}
           />
           <Typography.Paragraph type="secondary" style={{ marginTop: 8, fontSize: 12, marginBottom: 0 }}>
-            {data.codex ? `Claude 按 Anthropic、Codex 按 OpenAI 的官方 API 标准价折算${data.agy ? '，Antigravity 里的 Claude 模型按 Anthropic 的价格（Gemini 暂未计价）' : ''}` : '按 Claude 官方 API 标准价折算'}，汇率固定 1 美元 = {data.rate} 元。只统计划给各 Key 的项目；归零过的 Key 只算归零之后的用量。
+            {data.codex ? `Claude 按 Anthropic、Codex 按 OpenAI 的官方 API 标准价折算${data.agy ? '，Antigravity 里的 Gemini 模型按 Google、Claude 模型按 Anthropic 的价格' : ''}` : '按 Claude 官方 API 标准价折算'}，汇率固定 1 美元 = {data.rate} 元。只统计划给各 Key 的项目；归零过的 Key 只算归零之后的用量。
             {data.codex && ` 每把 Key 分 ${data.agy ? 'Claude、Codex、Antigravity 三' : 'Claude、Codex 两'}行，点行首的加号看每日费用。实际用的是订阅，并不按此计费，数字用于了解用量规模。`}
             {[...data.unpricedModels, ...(data.codex?.unpricedModels ?? []), ...(data.agy?.unpricedModels ?? [])].length > 0 && ` 未知价格的模型：${[...data.unpricedModels, ...(data.codex?.unpricedModels ?? []), ...(data.agy?.unpricedModels ?? [])].join('、')}。`}
           </Typography.Paragraph>
