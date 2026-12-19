@@ -1,0 +1,25 @@
+{
+  "name": "claudefans-workspace",
+  "private": true,
+  "version": "1.23.0",
+  "description": "SmartRouter：在 VPS 上一键部署 Claude 环境，经 CloudCLI 转接、由网关管控，电脑与手机双端协同的远程 AI 工作软件",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "dev:manager": "pnpm --filter @claudefans/mobile build:webapp && pnpm --filter @claudefans/gateway build && pnpm --filter @claudefans/manager dev",
+    "build:manager": "pnpm --filter @claudefans/mobile build:webapp && pnpm --filter @claudefans/gateway build && pnpm --filter @claudefans/manager build",
+    "dist:manager": "pnpm --filter @claudefans/mobile build:webapp && pnpm --filter @claudefans/gateway build && pnpm --filter @claudefans/manager dist",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "dev:client": "pnpm --filter @claudefans/client dev",
+    "build:client": "pnpm --filter @claudefans/client build",
+    "dist:client": "pnpm --filter @claudefans/client dist",
+    "dist:mobile": "pnpm --filter @claudefans/mobile apk",
+    "build:gateway": "pnpm --filter @claudefans/mobile build:webapp && pnpm --filter @claudefans/gateway build"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild"
+    ]
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "name": "@claudefans/manager",
+  "productName": "SmartRouter管理端",
+  "version": "1.23.0",
+  "description": "SmartRouter管理端：多 VPS 的 Claude 运行环境管理",
+  "author": "云居一号",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "dist": "electron-vite build && electron-builder --win"
+  },
+  "dependencies": {
+    "ssh2": "^1.17.0"
+  },
+  "devDependencies": {
+    "@ant-design/icons": "^6.1.1",
+    "@claudefans/core": "workspace:*",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@types/ssh2": "^1.15.6",
+    "@vitejs/plugin-react": "^5.2.0",
+    "antd": "^6.7.2",
+    "electron": "^39.8.10",
+    "electron-builder": "^26.18.1",
+    "electron-vite": "^5.0.0",
+    "react": "^19.1.10",
+    "react-dom": "^19.1.10",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "zustand": "^5.1.0"
+  },
+  "build": {
+    "appId": "io.github.claudefans.manager",
+    "productName": "SmartRouter管理端",
+    "electronVersion": "39.8.10",
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json",
+      "resources/icon.png",
+      "!**/node_modules/cpu-features/**",
+      "!**/node_modules/ssh2/lib/protocol/crypto/build/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    },
+    "electronDownload": {
+      "mirror": "https://npmmirror.com/mirrors/electron/"
+    }
+  }
+}

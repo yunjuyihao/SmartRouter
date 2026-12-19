@@ -1,0 +1,84 @@
+html, body, #root, #root > .ant-app { height: 100%; margin: 0; overflow: hidden; }
+.titlebar {
+  height: 36px; flex-shrink: 0; display: flex; align-items: center; padding-left: 16px;
+  background: #fff; color: #888; font-size: 12px; user-select: none;
+  -webkit-app-region: drag; app-region: drag;
+}
+body { background: #f5f5f7; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+.app-header { display: flex; align-items: center; gap: 12px; padding: 4px 20px 12px; background: #fff; border-bottom: 1px solid #eee; flex-shrink: 0; }
+.app-header h1 { font-size: 18px; margin: 0; flex: 1; }
+.app-body { padding: 16px 20px; }
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.stale { opacity: .55; }
+.quota-row { display: grid; grid-template-columns: 90px 1fr 70px; align-items: center; gap: 12px; }
+.mono { font-family: Consolas, "Cascadia Mono", monospace; word-break: break-all; }
+
+/* 抽屉、弹窗从标题栏下方开始，并且不可拖动：否则顶部的关闭按钮会被当成拖动窗口 */
+/* 浮层让出顶部 36px 标题栏。抽屉遮罩在抽屉内部（absolute），跟着抽屉走，不能再单独下移；
+   对话框遮罩是 fixed 且 height:100%，下移后要改成按 top/bottom 定高，否则底部会溢出窗口。 */
+.ant-drawer, .ant-modal-wrap, .ant-modal-mask { top: 36px !important; }
+.ant-modal-mask { height: auto !important; bottom: 0 !important; }
+.ant-drawer, .ant-modal-wrap, .ant-modal-mask, .ant-drawer-mask, .ant-dropdown, .ant-select-dropdown, .ant-popover, .ant-tooltip, .ant-message, .ant-notification, .ant-image-preview-wrap { -webkit-app-region: no-drag; app-region: no-drag; }
+
+/* 单台服务器：紧凑的两行布局 */
+.server-panel { background: #fff; border: 1px solid #eee; border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.sp-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.sp-title { font-weight: 600; }
+.sp-sub { color: #999; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
+.sp-spacer { flex: 1; }
+.sp-metrics { gap: 6px 18px; padding-top: 8px; border-top: 1px solid #f2f2f2; }
+.metric { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; cursor: default; }
+.metric-label { color: #999; font-size: 12px; }
+.metric-value { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+.metric .bad { color: #d4380d; }
+.metric .warn { color: #d48806; }
+.metric-sub { color: #999; font-size: 12px; }
+.mini-bar { display: inline-block; width: 56px; height: 6px; border-radius: 3px; background: #f0f0f0; overflow: hidden; }
+.mini-bar > i { display: block; height: 100%; border-radius: 3px; transition: width 0.5s ease; }
+
+.server-list { display: flex; flex-direction: column; gap: 10px; }
+
+/* 网关中心：每把 Key 的每日费用柱状图 */
+.daily { padding: 2px 8px 0; }
+.daily-bars { display: flex; align-items: stretch; gap: 2px; height: 90px; border-bottom: 1px solid #eee; }
+.daily-col { flex: 1; min-width: 0; display: flex; align-items: flex-end; border-radius: 3px 3px 0 0; }
+.daily-col:hover { background: #f5f5f5; }
+.daily-col > i { display: block; width: 100%; background: #1677ff; opacity: 0.75; border-radius: 3px 3px 0 0; transition: height 0.4s ease; }
+.daily-col:hover > i { opacity: 1; }
+.daily-axis { display: flex; justify-content: space-between; font-size: 11px; color: #999; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+/* Key 列表"可用"一列：亮 = 已开通，灰 = 未开通 */
+.key-provider { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid #e8e8e8; border-radius: 6px; background: #fff; color: #8c8c8c; font-size: 15px; cursor: pointer; transition: color .15s, border-color .15s, background .15s, opacity .15s; }
+.key-provider:not(.on) { opacity: .35; }
+.key-provider.on.claude { color: #d97757; border-color: #f2c4b2; background: #fdf3ef; }
+.key-provider.on.codex { color: #1f1f1f; border-color: #bfbfbf; background: #f5f5f5; }
+.key-provider:hover:not(:disabled) { border-color: #1677ff; }
+.key-provider:not(.on):hover:not(:disabled) { opacity: .6; }
+.key-provider:disabled { cursor: not-allowed; }
+
+/* 用量统计（全部服务器）：每台服务器分 Claude Code / Codex 两栏 */
+.uo-list { display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 300px); overflow: auto; }
+.uo-providers { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.uo-provider { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.uo-head { display: flex; align-items: center; gap: 8px; font-size: 14px; flex-wrap: wrap; }
+.uo-spacer { flex: 1; }
+.uo-cache { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.uo-hit { font-size: 16px; font-variant-numeric: tabular-nums; }
+.uo-meter { display: inline-block; width: 90px; height: 6px; border-radius: 3px; background: #f0f0f0; overflow: hidden; }
+.uo-meter > i { display: block; height: 100%; border-radius: 3px; background: #257de0; transition: width .4s ease; }
+.uo-stack { display: flex; gap: 2px; height: 12px; }
+.uo-stack > i { display: block; min-width: 3px; flex-basis: 0; height: 100%; cursor: default; }
+.uo-stack > i:first-child { border-radius: 4px 0 0 4px; }
+.uo-stack > i:last-child { border-radius: 0 4px 4px 0; }
+.uo-stack > i:only-child { border-radius: 4px; }
+.uo-stack > i:hover { filter: brightness(1.1); }
+.uo-legend { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.uo-legend-row { display: grid; grid-template-columns: 10px 1fr 52px 100px; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.uo-legend-row > i { width: 10px; height: 10px; border-radius: 3px; }
+.uo-legend-row > b { text-align: right; font-weight: 500; }
+.uo-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uo-val { color: #999; text-align: right; }
+
+/* 网关中心 Token 用量：每把 Key 两行（Claude / Codex），第二行不再重复 Key 名 */
+.key-usage-first > td { border-bottom-color: #f7f7f7 !important; }
+.usage-provider { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }

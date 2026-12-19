@@ -1,0 +1,30 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": [
+      "vite/client"
+    ],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    "paths": {
+      "@shared/*": [
+        "../client/src/shared/*"
+      ],
+      "@client/*": [
+        "../client/src/renderer/src/*"
+      ]
+    }
+  },
+  "include": [
+    "web/src",
+    "webapp/src",
+    "../client/src/renderer/src",
+    "../client/src/shared",
+    "../client/src/preload/api.d.ts"
+  ]
+}

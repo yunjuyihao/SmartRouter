@@ -1,0 +1,31 @@
+# 依赖与构建产物
+node_modules/
+out/
+dist/
+release/
+*.tsbuildinfo
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+
+# 本地环境与签名密钥：绝不进仓库
+.env
+.env.*
+!.env.example
+keystore.properties
+*.jks
+*.keystore
+
+# 本机临时文件
+.cf-*
+
+# 打包时准备的 Win32-OpenSSH 安装包（apps/client/scripts/prepare-openssh.mjs）
+apps/client/resources/openssh/
+
+# iPhone 网页版嵌入网关时生成的文件
+apps/gateway/src/webassets.generated.ts
+
+# AI 编程助手的本地说明
+/AGENT.md
+/AGENTS.md

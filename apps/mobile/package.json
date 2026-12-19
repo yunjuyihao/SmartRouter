@@ -1,0 +1,33 @@
+{
+  "name": "@claudefans/mobile",
+  "productName": "SmartRouter",
+  "version": "1.23.0",
+  "private": true,
+  "description": "SmartRouter 手机客户端：安卓版与 iPhone 网页版，界面复用电脑客户端",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build:web": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "apk": "node scripts/build-apk.mjs",
+    "build:webapp": "vite build --mode webapp"
+  },
+  "devDependencies": {
+    "@ant-design/icons": "^6.1.1",
+    "@types/markdown-it": "^14.1.2",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.2.0",
+    "antd": "^6.7.2",
+    "dayjs": "^1.11.13",
+    "highlight.js": "^11.11.1",
+    "katex": "^0.16.45",
+    "markdown-it": "^14.1.1",
+    "markdown-it-texmath": "^1.0.0",
+    "mathml2omml": "^0.5.0",
+    "react": "^19.1.10",
+    "react-dom": "^19.1.10",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  }
+}

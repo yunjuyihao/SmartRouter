@@ -1,0 +1,86 @@
+{
+  "name": "@claudefans/client",
+  "productName": "SmartRouter客户端",
+  "version": "1.23.0",
+  "description": "SmartRouter客户端：用签发的 Key 连接服务器，与服务器上的 Claude Code 对话",
+  "author": "云居一号",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "node scripts/prepare-openssh.mjs && electron-vite dev",
+    "build": "node scripts/prepare-openssh.mjs && electron-vite build",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "vitest run",
+    "dist": "node scripts/prepare-openssh.mjs && electron-vite build && electron-builder --win"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@ant-design/icons": "^6.1.1",
+    "@types/markdown-it": "^14.1.2",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^5.2.0",
+    "antd": "^6.7.2",
+    "dayjs": "^1.11.13",
+    "electron": "^39.8.10",
+    "electron-builder": "^26.18.1",
+    "electron-vite": "^5.0.0",
+    "highlight.js": "^11.11.1",
+    "katex": "^0.16.45",
+    "markdown-it": "^14.1.1",
+    "markdown-it-texmath": "^1.0.0",
+    "mathml2omml": "^0.5.0",
+    "react": "^19.1.10",
+    "react-dom": "^19.1.10",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  },
+  "build": {
+    "appId": "io.github.claudefans.client",
+    "productName": "SmartRouter客户端",
+    "electronVersion": "39.8.10",
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json",
+      "resources/icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    },
+    "electronDownload": {
+      "mirror": "https://npmmirror.com/mirrors/electron/"
+    },
+    "extraResources": [
+      {
+        "from": "resources/openssh",
+        "to": "openssh",
+        "filter": [
+          "OpenSSH-Win64.zip"
+        ]
+      }
+    ]
+  }
+}
