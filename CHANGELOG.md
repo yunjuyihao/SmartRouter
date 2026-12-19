@@ -2,6 +2,28 @@
 
 版本规则：管理端、电脑客户端、安卓版三端共用一个版本号，从 1.0 开始，每次更新小数点后第一位加一（1.1、1.2……）。网关有自己的版本号，每次网关有改动都往前加一（0.13.0 → 0.14.0……）。
 
+## 2.0
+
+| 组件 | 版本 | 安装包 |
+| --- | --- | --- |
+| SmartRouter Manager（管理端，Windows） | 2.0 | `SmartRouter-Manager-Setup-2.0.0.exe`（内含网关 0.35.0） |
+| SmartRouter Client（电脑客户端，Windows） | 2.0 | `SmartRouter-Client-Setup-2.0.0.exe` |
+| SmartRouter 安卓版 | 2.0 | `SmartRouter-Android-2.0.0.apk` |
+| 网关 | 0.35.0 | 由管理端升级 |
+
+三端统一升级到 2.0：安装管理端 2.0 后给各服务器点"更新网关"，电脑客户端和安卓版都装 2.0。iPhone 网页版随网关 0.35.0 一起更新。从 2.0 起软件名改为英文，旧版直接覆盖安装即可，原来的服务器、Key 和设置都保留。
+
+- **支持 Antigravity（agy），与 Claude Code、Codex 并列成为第三家**（管理端、网关、电脑客户端、安卓版、iPhone 网页版）：
+  - 新建对话时可以选 Antigravity，能用 agy 里的模型（Gemini 系列，以及 agy 提供的 Claude 模型）。对话、停止、插话、对话记录、自动标题、改名、删除、搜索都和 Claude Code、Codex 一样。暂不支持定时消息。
+  - 网关直接对接服务器上的 `agy acp`，不经过 CloudCLI。一个 agy 进程同时承载多个对话，闲置 15 分钟自动退出，下次用时再启动并接上原对话。
+  - 管理端：Key 权限从两个图标变成三个，可以单独开关 Antigravity，默认开通，和 Claude、Codex 一样；并发与排队多了一组 Antigravity；服务器面板显示 Antigravity 各模型组的 5 小时与本周额度；用量统计、网关管理的 Token 用量都分成三家。
+  - 客户端：侧栏的今日用量、额度条加上 Antigravity（按模型组各一行）；用量面板多了 Antigravity 一栏。
+  - 服务器上要先装好 agy 并登录（部署模块暂时还没有这一步）。没有 agy 的服务器照常使用，只是选不了 Antigravity。
+  - Gemini 模型还没有公开的 API 价格，用量照常统计 token，费用显示为"未计价"；agy 里的 Claude 模型按 Claude API 价格计。
+  - 按 Antigravity 的使用条款，订阅不能多人共用，请只给自己的 Key 开通 Antigravity。
+- **大幅减少带图片的 Claude Code 对话的流量**（只需更新网关）：Claude Code 对话记录里的图片是整张存的，以前每轮对话结束客户端刷新记录时都会把图片再下载一遍。贴过几张截图的对话，每轮都要多下几 MB；图片多的对话，一轮能多下几十 MB。现在对话记录里只给图片地址，每张图片只在第一次显示时下载一次。刚发出的图片直接用本机的预览，不再下载。旧版客户端连新网关同样生效。
+- **软件名改为英文**：管理端叫 SmartRouter Manager，电脑客户端叫 SmartRouter Client。安装包改名为 `SmartRouter-Manager-Setup-2.0.0.exe`、`SmartRouter-Client-Setup-2.0.0.exe`、`SmartRouter-Android-2.0.0.apk`。装过旧版的电脑继续用原来的数据目录（`%APPDATA%\SmartRouter管理端`、`%APPDATA%\SmartRouter客户端`），不用重新添加服务器或粘贴 Key。
+
 ## 1.23
 
 | 组件 | 版本 | 安装包 |

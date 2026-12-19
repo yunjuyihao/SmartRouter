@@ -4,14 +4,15 @@ import type { AppInfo, CloudCliCredentials, GatewayLimits, KeyPatch, NewServerIn
 import { Fleet } from './fleet';
 import { GatewayService } from './gateways';
 import { OpsService, type DeployStep } from './ops';
-import { migrateUserData } from './migrate';
+import { keepLegacyDataDir, migrateUserData } from './migrate';
 import { FileHostKeyStore, ServerStore, TicketStore } from './store';
 
 const AUTHOR = '云居一号';
 let fleet: Fleet | undefined;
 let window: BrowserWindow | undefined;
 
-// 改名前（claudefans）保存的服务器与指纹
+// 中文名时期（SmartRouter管理端）的数据目录照旧用；更早改名前（claudefans）保存的服务器与指纹复制过来
+keepLegacyDataDir('SmartRouter管理端');
 migrateUserData('claudefans', 'servers.json');
 
 if (!app.requestSingleInstanceLock()) {
@@ -36,7 +37,7 @@ function createWindow() {
     height: 780,
     minWidth: 900,
     minHeight: 600,
-    title: 'SmartRouter管理端',
+    title: 'SmartRouter Manager',
     icon: join(__dirname, '../../resources/icon.png'),
     show: false,
     autoHideMenuBar: true,

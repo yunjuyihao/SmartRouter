@@ -65,15 +65,16 @@ const WINDOW = 60;
 // v3：默认 Opus · 推理强度 high · 完全放行
 const PREFS_KEY = 'claudefans.composer.v3';
 const DEFAULT_PREFS: SendOptions = { model: 'opus', effort: 'high', permissionMode: 'bypassPermissions' };
-// Codex 单独记一份（模型名完全不同）；一律完全放行，没有权限确认
+// Codex、Antigravity 各自单独记一份（模型名完全不同）；一律完全放行，没有权限确认
 const CODEX_PREFS_KEY = 'claudefans.composer.codex.v1';
+const AGY_PREFS_KEY = 'claudefans.composer.agy.v1';
 const CODEX_PREFS: SendOptions = { permissionMode: 'bypassPermissions' };
-const prefsKey = (provider: Provider) => (provider === 'codex' ? CODEX_PREFS_KEY : PREFS_KEY);
+const prefsKey = (provider: Provider) => (provider === 'codex' ? CODEX_PREFS_KEY : provider === 'agy' ? AGY_PREFS_KEY : PREFS_KEY);
 function loadPrefs(provider: Provider): SendOptions {
-  const base = provider === 'codex' ? CODEX_PREFS : DEFAULT_PREFS;
+  const base = provider === 'claude' ? DEFAULT_PREFS : CODEX_PREFS;
   try {
     const saved = { ...base, ...(JSON.parse(localStorage.getItem(prefsKey(provider)) ?? '{}') as SendOptions) };
-    return provider === 'codex' ? { ...saved, permissionMode: 'bypassPermissions' } : saved;
+    return provider === 'claude' ? saved : { ...saved, permissionMode: 'bypassPermissions' };
   } catch {
     return base;
   }
@@ -92,11 +93,11 @@ const MODES: Array<{ value: NonNullable<SendOptions['permissionMode']>; label: s
 
 type ChatProps = { sessionId: string; project?: Project; conn: ConnState; shortcuts: AppSettings['shortcuts']; onChanged(): void };
 
-/** 先弄清这段对话是 Claude 还是 Codex（对话列表里有就直接用，没有再问网关），再显示对话 */
+/** 先弄清这段对话是 Claude、Codex 还是 Antigravity（对话列表里有就直接用，没有再问网关），再显示对话 */
 export function ChatView(props: ChatProps) {
   const listed = props.project?.sessions?.find((s) => s.id === props.sessionId)?.provider;
   const [fetched, setFetched] = useState<Provider>();
-  const provider: Provider | undefined = listed ? (listed === 'codex' ? 'codex' : 'claude') : fetched;
+  const provider: Provider | undefined = listed ? (listed === 'codex' || listed === 'agy' ? listed : 'claude') : fetched;
   const online = props.conn.status === 'connected';
   useEffect(() => {
     if (provider || !online) return;
@@ -117,6 +118,9 @@ export function ChatView(props: ChatProps) {
 function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: ChatProps & { provider: Provider }) {
   const { message } = AntApp.useApp();
   const codex = provider === 'codex';
+  const agy = provider === 'agy';
+  /** 不是 Claude：没有权限模式与 /compact，模型表来自对应的 CLI */
+  const other = provider !== 'claude';
   const [state, dispatch] = useReducer(reducer, undefined, emptyChat);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState('');
@@ -255,10 +259,10 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
   useEffect(() => {
     if (online) void cf.api.models(provider).then(setModels).catch(() => undefined);
   }, [online, provider]);
-  // Codex：记住的模型不在列表里（第一次用，或服务器换了模型表）时选第一个
+  // Codex、Antigravity：记住的模型不在列表里（第一次用，或服务器换了模型表）时选第一个
   useEffect(() => {
     const first = models[0];
-    if (codex && first && !models.some((m) => m.value === prefs.model)) setPrefs((p) => ({ ...p, model: first.value, effort: first.effort?.default }));
+    if (other && first && !models.some((m) => m.value === prefs.model)) setPrefs((p) => ({ ...p, model: first.value, effort: first.effort?.default }));
   }, [models]);
 
   // 以服务器为准自我校正：客户端认为还在运行（或有后台任务）时，每 8 秒问一次网关这个对话是否真的还在跑。
@@ -489,7 +493,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
       {efforts.length > 0 && (
         <Select size="small" variant="filled" style={{ width: 104 }} prefix={<BulbOutlined />} value={prefs.effort} placeholder="推理" options={efforts.map((e) => ({ value: e.value, label: e.value }))} onChange={(value) => setPrefs((p) => ({ ...p, effort: value }))} />
       )}
-      {!codex && <Select size="small" variant="filled" style={{ width: 124 }} value={prefs.permissionMode} options={MODES} onChange={(value) => setPrefs((p) => ({ ...p, permissionMode: value }))} />}
+      {!other && <Select size="small" variant="filled" style={{ width: 124 }} value={prefs.permissionMode} options={MODES} onChange={(value) => setPrefs((p) => ({ ...p, permissionMode: value }))} />}
     </>
   );
   return (
@@ -662,19 +666,22 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
                   <Button size="small" type="text" icon={<CameraOutlined />} disabled={!ready} onClick={() => void addPhotos(cf.api.capturePhoto)} />
                 </IconTip>
               )}
-              <SchedulePicker
-                sessionId={sessionId}
-                draft={draft}
-                options={prefs}
-                disabled={!ready || !online}
-                onScheduled={() => {
-                  setDraft('');
-                  schedule.reload();
-                }}
-              />
+              {/* Antigravity 对话由网关直接驱动，暂不支持定时消息 */}
+              {!agy && (
+                <SchedulePicker
+                  sessionId={sessionId}
+                  draft={draft}
+                  options={prefs}
+                  disabled={!ready || !online}
+                  onScheduled={() => {
+                    setDraft('');
+                    schedule.reload();
+                  }}
+                />
+              )}
               {!mobile && selects}
               <span style={{ flex: 1 }} />
-              {usage?.total ? <UsageRing used={usage.used ?? 0} limit={usage.total} onCompact={codex || busy || !ready || !online ? undefined : compact} note={codex ? 'Codex 会在上下文快满时自动压缩' : undefined} /> : null}
+              {usage?.total ? <UsageRing used={usage.used ?? 0} limit={usage.total} onCompact={other || busy || !ready || !online ? undefined : compact} note={codex ? 'Codex 会在上下文快满时自动压缩' : undefined} /> : null}
               {busy ? (
                 <>
                   <IconTip title="插话：把补充信息交给正在进行的工作，不打断它">

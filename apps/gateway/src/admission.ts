@@ -1,8 +1,8 @@
 import type { Limits } from './state.js';
 
-/** 并发名额按对话类型分开算：Claude 与 Codex 各有各的整机上限和单 Key 上限 */
-export type Pool = 'claude' | 'codex';
-export const poolOf = (provider: unknown): Pool => (provider === 'codex' ? 'codex' : 'claude');
+/** 并发名额按对话类型分开算：Claude、Codex、Antigravity 各有各的整机上限和单 Key 上限 */
+export type Pool = 'claude' | 'codex' | 'agy';
+export const poolOf = (provider: unknown): Pool => (provider === 'codex' ? 'codex' : provider === 'agy' ? 'agy' : 'claude');
 
 export interface Job {
   keyId: string;
@@ -40,7 +40,7 @@ export class Admission {
 
   snapshot() {
     const perKey: Record<string, { active: number; queued: number }> = {};
-    const byProvider: Record<Pool, { active: number; queued: number }> = { claude: { active: 0, queued: 0 }, codex: { active: 0, queued: 0 } };
+    const byProvider: Record<Pool, { active: number; queued: number }> = { claude: { active: 0, queued: 0 }, codex: { active: 0, queued: 0 }, agy: { active: 0, queued: 0 } };
     for (const a of this.active.values()) {
       (perKey[a.keyId] ??= { active: 0, queued: 0 }).active++;
       byProvider[a.provider].active++;
@@ -58,7 +58,9 @@ export class Admission {
 
   private capOf(pool: Pool): { total: number; perKey: number } {
     const l = this.limits();
-    return pool === 'codex' ? { total: l.codexTotal ?? l.total, perKey: l.codexPerKey ?? l.perKey } : { total: l.total, perKey: l.perKey };
+    if (pool === 'codex') return { total: l.codexTotal ?? l.total, perKey: l.codexPerKey ?? l.perKey };
+    if (pool === 'agy') return { total: l.agyTotal ?? l.total, perKey: l.agyPerKey ?? l.perKey };
+    return { total: l.total, perKey: l.perKey };
   }
 
   private countFor(pool: Pool, keyId?: string): number {

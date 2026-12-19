@@ -101,7 +101,7 @@ function special(m: Frame, id: string): ChatItem | undefined {
 
 /**
  * 历史消息里的附件。图片：Claude 的记录里存着图片本身（data URL，一直能显示）；
- * Codex 只记服务器上的路径，界面按路径向网关要缩略图，图片到期清理后退回文件图标。
+ * Codex、Antigravity 只记服务器上的路径，界面按路径向网关要缩略图，图片到期清理后退回文件图标。
  */
 function historyAttachments(list: unknown, kind: 'image' | 'file'): UserAttachment[] {
   return (Array.isArray(list) ? list : []).map((raw) => {

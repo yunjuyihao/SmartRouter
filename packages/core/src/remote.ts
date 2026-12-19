@@ -90,10 +90,10 @@ export interface GatewayRuntime {
   installed: boolean;
   active?: number;
   queued?: number;
-  /** total/perKey 是 Claude 的；codexTotal/codexPerKey 是 Codex 的（0.28.0 起分开算） */
-  limits?: { total: number; perKey: number; codexTotal?: number; codexPerKey?: number; queue: number };
-  /** 按对话类型分的运行/排队数（0.28.0 起） */
-  byProvider?: Record<'claude' | 'codex', { active: number; queued: number }>;
+  /** total/perKey 是 Claude 的；codexTotal/codexPerKey 是 Codex 的（0.28.0 起分开算）；agyTotal/agyPerKey 是 Antigravity 的（0.35.0 起） */
+  limits?: { total: number; perKey: number; codexTotal?: number; codexPerKey?: number; agyTotal?: number; agyPerKey?: number; queue: number };
+  /** 按对话类型分的运行/排队数（0.28.0 起；agy 0.35.0 起） */
+  byProvider?: Record<'claude' | 'codex', { active: number; queued: number }> & { agy?: { active: number; queued: number } };
   /** 网关缓存的最近一次额度（0.20.0 起；只读缓存，不触发查询） */
   quota?: GatewayQuota | null;
   error?: string;
@@ -111,6 +111,25 @@ export interface GatewayQuota {
   stale?: boolean;
   /** 服务器上 Codex 订阅的额度（网关 0.25.0 起；服务器上没有 Codex 时没有这一项） */
   codex?: GatewayCodexQuota;
+  /** 服务器上 Antigravity 的额度（网关 0.35.0 起；服务器上没有 agy 时没有这一项） */
+  agy?: GatewayAgyQuota;
+}
+
+/** 网关给出的 Antigravity 额度：按模型分组（Gemini、Claude and GPT），各有 5 小时与每周两个窗口 */
+export interface GatewayAgyQuota {
+  state: 'available' | 'unavailable';
+  groups?: AgyQuotaGroup[];
+  reason?: string;
+  at: number;
+  stale?: boolean;
+}
+
+export interface AgyQuotaGroup {
+  name: string;
+  fiveHourUsed?: number;
+  fiveHourResetsAt?: number;
+  weeklyUsed?: number;
+  weeklyResetsAt?: number;
 }
 
 /** 网关给出的 Codex 额度：primary 一般是 5 小时窗口，secondary 一般是一周 */

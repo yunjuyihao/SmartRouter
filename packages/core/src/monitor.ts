@@ -10,6 +10,7 @@ import {
   readResources,
   readSessionFacts,
   readWorkAccount,
+  type AgyQuotaGroup,
   type GatewayQuota,
   type GatewayRuntime,
   type ResourceStats,
@@ -51,6 +52,11 @@ export interface CodexQuotaView {
   plan?: string;
 }
 
+/** Antigravity 额度：按模型分组 */
+export interface AgyQuotaView {
+  groups: AgyQuotaGroup[];
+}
+
 export interface MonitorView {
   network: NetworkView;
   facts: Observed<SessionFacts>;
@@ -59,6 +65,8 @@ export interface MonitorView {
   quota: Observed<QuotaView>;
   /** Codex 额度：和 Claude 额度一起由网关查询（刷新额度时），平时沿用网关缓存的数值 */
   codexQuota: Observed<CodexQuotaView>;
+  /** Antigravity 额度：同样由网关一起查询（网关 0.35.0 起） */
+  agyQuota: Observed<AgyQuotaView>;
   gateway: Observed<GatewayRuntime>;
 }
 
@@ -95,6 +103,7 @@ export class ServerMonitor extends EventEmitter {
     egress: {},
     quota: {},
     codexQuota: {},
+    agyQuota: {},
     gateway: {},
   };
   private stopped = true;
@@ -214,10 +223,12 @@ export class ServerMonitor extends EventEmitter {
     if (!viaGateway.fallback) {
       const q = viaGateway.quota;
       this.takeCodex(q, true);
+      this.takeAgy(q, true);
       if (!q || q.state !== 'available' || q.stale) throw new Error(q?.reason || 'Claude 额度暂不可用');
       return { fiveHourUsed: q.fiveHourUsed, sevenDayUsed: q.sevenDayUsed, fiveHourResetsAt: q.fiveHourResetsAt, sevenDayResetsAt: q.sevenDayResetsAt };
     }
     this.view.codexQuota = { error: '查询 Codex 额度需要 SmartRouter 网关 0.25.0 或更新版本' };
+    this.view.agyQuota = {};
     const account = await readWorkAccount(this.ssh, prefix);
     if (!account.username || !account.home) throw new Error('尚未部署工作账户');
     const result = await readQuota(this.ssh, prefix, { username: account.username, home: account.home });
@@ -241,6 +252,7 @@ export class ServerMonitor extends EventEmitter {
       this.view.quota = { value: { fiveHourUsed: q.fiveHourUsed, sevenDayUsed: q.sevenDayUsed, fiveHourResetsAt: q.fiveHourResetsAt, sevenDayResetsAt: q.sevenDayResetsAt }, at: q.at };
     }
     this.takeCodex(q, false);
+    this.takeAgy(q, false);
     return runtime;
   }
 
@@ -266,6 +278,27 @@ export class ServerMonitor extends EventEmitter {
       };
     } else {
       this.view.codexQuota = { ...current, error: c.reason || 'Codex 额度暂不可用' };
+    }
+  }
+
+  /** 从网关的额度结果里取出 Antigravity 部分（规则同 takeCodex）。服务器上没有 agy 时不显示，不当成错误。 */
+  private takeAgy(q: GatewayQuota | null | undefined, refreshed: boolean) {
+    if (!q) return;
+    const g = q.agy;
+    const current = this.view.agyQuota;
+    if (!g) {
+      if (refreshed) this.view.agyQuota = {};
+      return;
+    }
+    if (!refreshed && g.at <= (current.at ?? 0)) return;
+    if (g.state === 'available') {
+      this.view.agyQuota = {
+        value: { groups: (g.groups ?? []).map(({ name, fiveHourUsed, fiveHourResetsAt, weeklyUsed, weeklyResetsAt }) => ({ name, fiveHourUsed, fiveHourResetsAt, weeklyUsed, weeklyResetsAt })) },
+        at: g.at,
+        error: g.stale ? g.reason || '最近一次查询失败，显示的是之前的数值' : undefined,
+      };
+    } else {
+      this.view.agyQuota = { ...current, error: g.reason || 'Antigravity 额度暂不可用' };
     }
   }
 

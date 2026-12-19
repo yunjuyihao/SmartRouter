@@ -1,4 +1,4 @@
-import { BarChartOutlined, ClaudeFilled, ClockCircleOutlined, DesktopOutlined, EditOutlined, FolderOpenOutlined, KeyOutlined, LoadingOutlined, MenuFoldOutlined, MoonOutlined, MoreOutlined, OpenAIOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SettingOutlined, SunOutlined } from '@ant-design/icons';
+import { BarChartOutlined, ClaudeFilled, ClockCircleOutlined, DesktopOutlined, EditOutlined, FolderOpenOutlined, GeminiFilled, KeyOutlined, LoadingOutlined, MenuFoldOutlined, MoonOutlined, MoreOutlined, OpenAIOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SettingOutlined, SunOutlined } from '@ant-design/icons';
 import { Alert, App as AntApp, Button, Dropdown, Input, Modal, Segmented, Space, Tooltip, Typography, type MenuProps } from 'antd';
 import { IconTip } from './IconTip';
 import { useEffect, useState } from 'react';
@@ -32,7 +32,7 @@ const HOST: Record<string, { text: string; short: string; color: string }> = {
 
 const CLAUDE_ONLY: ProviderOption[] = [{ id: 'claude', label: 'Claude Code', ready: true }];
 
-/** 新建对话时可选的类型；连上后问一次网关（Codex 登录状态可能变，每次重新连上都再问） */
+/** 新建对话时可选的类型；连上后问一次网关（Codex、Antigravity 登录状态可能变，每次重新连上都再问） */
 function useProviders(online: boolean): ProviderOption[] {
   const [list, setList] = useState<ProviderOption[]>(CLAUDE_ONLY);
   useEffect(() => {
@@ -46,16 +46,17 @@ function useProviders(online: boolean): ProviderOption[] {
   return list;
 }
 
-/** 对话类型图标：Claude 用 Claude 标志，Codex 用 OpenAI 标志（旧网关不报类型的按 Claude） */
+/** 对话类型图标：Claude 用 Claude 标志，Codex 用 OpenAI 标志，Antigravity 用 Gemini 标志（旧网关不报类型的按 Claude） */
 export function ProviderIcon({ provider, className }: { provider?: Provider; className?: string }) {
   // className：放进菜单时 antd 会补上菜单图标的样式（间距）
   const extra = className ? ' ' + className : '';
-  return provider === 'codex' ? (
-    <OpenAIOutlined className={'provider-icon codex' + extra} aria-label="Codex" />
-  ) : (
-    <ClaudeFilled className={'provider-icon claude' + extra} aria-label="Claude" />
-  );
+  if (provider === 'codex') return <OpenAIOutlined className={'provider-icon codex' + extra} aria-label="Codex" />;
+  if (provider === 'agy') return <GeminiFilled className={'provider-icon agy' + extra} aria-label="Antigravity" />;
+  return <ClaudeFilled className={'provider-icon claude' + extra} aria-label="Claude" />;
 }
+
+/** 列表里对话的类型（旧网关不报类型的按 Claude） */
+export const providerOf = (value?: string): Provider => (value === 'codex' || value === 'agy' ? value : 'claude');
 
 export const sessionTitle = (s: SessionSummary) => (s.title || s.summary || '新对话').replace(/\s+/g, ' ').slice(0, 80);
 
@@ -195,7 +196,7 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
       const { sessionId } = await cf.api.createSession(projectId, provider);
       onOpen({ projectId, sessionId });
     });
-  // 新对话可选 Claude Code 或 Codex（旧网关只有 Claude，就不出选择）；类型在新建时定下，之后不能改
+  // 新对话可选 Claude Code、Codex 或 Antigravity（旧网关只有 Claude，就不出选择）；类型在新建时定下，之后不能改
   const providers = useProviders(online);
   const choose = providers.length > 1;
   const providerItems = (projectId: string): NonNullable<MenuProps['items']> =>
@@ -222,7 +223,7 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
       setProjectFolder('');
       const provider = choose && providers.find((pv) => pv.id === projectProvider)?.ready ? projectProvider : 'claude';
       setProjectProvider('claude');
-      const { sessionId } = await cf.api.createSession(project.projectId, provider === 'codex' ? 'codex' : undefined);
+      const { sessionId } = await cf.api.createSession(project.projectId, provider === 'claude' ? undefined : provider);
       onOpen({ projectId: project.projectId, sessionId });
     });
 
@@ -344,7 +345,7 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
                 <div className="sessions">
                   {list.map((s) => (
                     <div key={s.id} className={`row session-row${active?.sessionId === s.id ? ' active' : ''}`} onClick={() => onOpen({ projectId: p.projectId, sessionId: s.id })}>
-                      <ProviderIcon provider={s.provider === 'codex' ? 'codex' : 'claude'} />
+                      <ProviderIcon provider={providerOf(s.provider)} />
                       <span className="row-text" title={s.snippet ?? sessionTitle(s)}>
                         {sessionTitle(s)}
                         {s.snippet && <span className="row-snippet">{s.snippet}</span>}
@@ -391,7 +392,7 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
         {!mobile && host.state === 'needs-install' && <HostInstall message={host.message} />}
         {mobile && <BackgroundHint />}
         {online && quota.q && <Quota q={quota.q} />}
-        {online && <TodayUsage onOpen={onUsage} codex={providers.some((pv) => pv.id === 'codex')} />}
+        {online && <TodayUsage onOpen={onUsage} codex={providers.some((pv) => pv.id === 'codex')} agy={providers.some((pv) => pv.id === 'agy')} />}
         </div>
         {/* 左下角：主题、Key、用量 */}
         <div className="foot-buttons">
@@ -402,7 +403,7 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
           <button className="icon-btn" onClick={onUsage} disabled={!online}><BarChartOutlined /> 用量</button>
           <button className="icon-btn" onClick={onScheduled} disabled={!online}><ClockCircleOutlined /> 定时</button>
           {online && (
-            <IconTip title="查询最新额度（Claude 和 Codex 一起查，结果会同步给所有人）">
+            <IconTip title="查询最新额度（Claude、Codex、Antigravity 一起查，结果会同步给所有人）">
               <button className="icon-btn" aria-label="查询最新额度" disabled={quota.checking} onClick={() => void quota.check()}>
                 {quota.checking ? <LoadingOutlined /> : <ReloadOutlined />}
               </button>
@@ -551,10 +552,12 @@ function useRunning(online: boolean): RunningSession[] {
  * 这把 Key 今天的用量（按 Claude 官方 API 标准价折算，与"用量"面板一致）。每轮对话结束后、每分钟（窗口在前台时）、
  * 回到前台时各读一次；点击打开用量面板。
  */
-function TodayUsage({ onOpen, codex: hasCodex }: { onOpen(): void; codex: boolean }) {
+function TodayUsage({ onOpen, codex: hasCodex, agy: hasAgy }: { onOpen(): void; codex: boolean; agy: boolean }) {
   const [t, setT] = useState<UsageTotals>();
   /** 今天的 Codex 用量（旧网关没有） */
   const [codex, setCodex] = useState<UsageTotals>();
+  /** 今天的 Antigravity 用量（网关 0.35.0 起） */
+  const [agy, setAgy] = useState<UsageTotals>();
   useEffect(() => {
     let alive = true;
     let soon: ReturnType<typeof setTimeout> | undefined;
@@ -563,6 +566,7 @@ function TodayUsage({ onOpen, codex: hasCodex }: { onOpen(): void; codex: boolea
         if (!alive) return;
         setT(s.today);
         setCodex(s.codex?.today);
+        setAgy(s.agy?.today);
       }, () => undefined);
     load();
     const timer = setInterval(() => document.visibilityState === 'visible' && load(), 60_000);
@@ -584,8 +588,10 @@ function TodayUsage({ onOpen, codex: hasCodex }: { onOpen(): void; codex: boolea
   }, []);
   if (!t) return null;
   const sum = (x: UsageTotals) => x.input + x.output + x.cacheRead + x.cacheWrite;
-  // 服务器上有 Codex，或今天用过 Codex：Claude、Codex 并排，否则只有 Claude
+  // 服务器上有 Codex（Antigravity），或今天用过：与 Claude 并排，否则只有 Claude
   const showCodex = Boolean(codex) && (hasCodex || Boolean(codex?.requests));
+  const showAgy = Boolean(agy) && (hasAgy || Boolean(agy?.requests));
+  const vendors = [showCodex ? 'Codex 按 OpenAI 的价格' : '', showAgy ? 'Antigravity 里的 Claude 模型按 Anthropic 的价格（Gemini 暂未计价）' : ''].filter(Boolean);
   const detail = (label: string, x: UsageTotals) => (
     <div>
       {label}：{yuan(x.costCny)} · {tokens(sum(x))} tokens · {x.requests} 次
@@ -596,9 +602,10 @@ function TodayUsage({ onOpen, codex: hasCodex }: { onOpen(): void; codex: boolea
       placement="right"
       title={
         <>
-          <div>这把 Key 今天的用量，按官方 API 标准价折算（1 美元 = 7 元）{showCodex ? '，Claude 按 Anthropic 的价格，Codex 按 OpenAI 的价格' : ''}。点击查看明细</div>
+          <div>这把 Key 今天的用量，按官方 API 标准价折算（1 美元 = 7 元）{vendors.length ? `，Claude 按 Anthropic 的价格，${vendors.join('，')}` : ''}。点击查看明细</div>
           {detail('Claude', t)}
           {showCodex && codex && detail('Codex', codex)}
+          {showAgy && agy && detail('Antigravity', agy)}
         </>
       }
     >
@@ -611,6 +618,12 @@ function TodayUsage({ onOpen, codex: hasCodex }: { onOpen(): void; codex: boolea
           <span className="tu-item">
             <ProviderIcon provider="codex" />
             {yuan(codex.costCny)}
+          </span>
+        )}
+        {showAgy && agy && (
+          <span className="tu-item">
+            <ProviderIcon provider="agy" />
+            {yuan(agy.costCny)}
           </span>
         )}
       </button>
@@ -639,9 +652,9 @@ function windowLabel(mins: number | undefined, fallback: string) {
 const PLAN_NAMES: Record<string, string> = { plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', go: 'Go', free: 'Free' };
 
 /**
- * 服务器上 Claude 与 Codex 订阅的剩余额度。网关不自动查询：有人点"查询额度"（这里右边的按钮，或管理端的刷新）时
- * 两者一起查一次，结果推给所有在线客户端，管理端读网关状态时也会拿到。本机每 5 分钟读一次网关缓存的最近结果作为兜底。
- * 服务器上没有 Codex（或网关早于 0.25.0）时只显示 Claude，样子与以前相同。
+ * 服务器上 Claude、Codex 与 Antigravity 订阅的剩余额度。网关不自动查询：有人点"查询额度"（这里右边的按钮，或管理端的刷新）时
+ * 几家一起查一次，结果推给所有在线客户端，管理端读网关状态时也会拿到。本机每 5 分钟读一次网关缓存的最近结果作为兜底。
+ * 服务器上没有 Codex / Antigravity（或网关较旧）时不显示对应的行，样子与以前相同。
  */
 function useQuota(online: boolean) {
   const { message } = AntApp.useApp();
@@ -655,6 +668,7 @@ function useQuota(online: boolean) {
       setQ(v);
       if (v.state !== 'available' || v.stale) message.warning('Claude 额度查询失败：' + (v.reason ?? '原因未知'));
       if (v.codex?.stale) message.warning('Codex 额度查询失败：' + (v.codex.reason ?? '原因未知'));
+      if (v.agy?.stale) message.warning('Antigravity 额度查询失败：' + (v.agy.reason ?? '原因未知'));
     } catch (e) {
       message.error('额度查询失败：' + cleanError(e));
     } finally {
@@ -682,9 +696,10 @@ function useQuota(online: boolean) {
     };
   }, [online]);
   const c = q?.codex;
+  const g = q?.agy;
   // 越过重置时间而数值还是重置前采样的：到点 1 分钟后强制刷新，失败则每 30 秒重试，直到拿到重置后的数值
   const after = (at: number | undefined, list: Array<number | undefined>) => list.filter((t): t is number => typeof t === 'number' && t > (at ?? Infinity));
-  const pending = [...after(q?.at, [q?.fiveHourResetsAt, q?.sevenDayResetsAt]), ...after(c?.state === 'available' ? c.at : undefined, [c?.primaryResetsAt, c?.secondaryResetsAt])];
+  const pending = [...after(q?.at, [q?.fiveHourResetsAt, q?.sevenDayResetsAt]), ...after(c?.state === 'available' ? c.at : undefined, [c?.primaryResetsAt, c?.secondaryResetsAt]), ...after(g?.state === 'available' ? g.at : undefined, (g?.groups ?? []).flatMap((x) => [x.fiveHourResetsAt, x.weeklyResetsAt]))];
   const nextReset = pending.length ? Math.min(...pending) : undefined;
   useEffect(() => {
     if (nextReset === undefined) return;
@@ -695,7 +710,7 @@ function useQuota(online: boolean) {
       void cf.api.quota(true).then(setQ, () => undefined);
     }, delay);
     return () => clearTimeout(timer);
-  }, [nextReset, q?.at, c?.at, attempt]);
+  }, [nextReset, q?.at, c?.at, g?.at, attempt]);
   return { q, checking, check };
 }
 
@@ -770,10 +785,43 @@ function Quota({ q }: { q: QuotaView }) {
       </Tooltip>
     );
   })();
+  const g = q.agy;
+  // Antigravity：按模型分组（Gemini、Claude and GPT），每组一行
+  const agy = g && (g.state !== 'available' || !g.groups?.length ? (
+    <Tooltip placement="right" title={g.reason ?? 'Antigravity 额度暂不可用'}>
+      <div className="quota-line">
+        <ProviderIcon provider="agy" />
+        <span className="qm-na">暂不可用</span>
+      </div>
+    </Tooltip>
+  ) : (
+    g.groups.map((x) => (
+      <Tooltip
+        key={x.name}
+        placement="right"
+        title={
+          <>
+            <div>服务器上 Antigravity 的 {x.name} 模型剩余额度 · {new Date(g.at).toLocaleTimeString()} 采样</div>
+            {g.stale && <div>最近一次查询失败：{g.reason ?? '原因未知'}，可以点右边的按钮再查一次</div>}
+            {resetLine(g.at, '5 小时额度重置', x.fiveHourResetsAt)}
+            {resetLine(g.at, '本周额度重置', x.weeklyResetsAt)}
+          </>
+        }
+      >
+        <div className="quota-line">
+          <ProviderIcon provider="agy" />
+          <span className="qm-group">{x.name.replace(/ and /g, '/')}</span>
+          {bar(g.at, '5h', x.fiveHourUsed, x.fiveHourResetsAt)}
+          {bar(g.at, '周', x.weeklyUsed, x.weeklyResetsAt)}
+        </div>
+      </Tooltip>
+    ))
+  ));
   return (
     <div className="quota-groups">
       {claude}
       {codex}
+      {agy}
     </div>
   );
 }

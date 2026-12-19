@@ -1,8 +1,8 @@
 {
   "name": "@claudefans/manager",
-  "productName": "SmartRouter管理端",
-  "version": "1.23.0",
-  "description": "SmartRouter管理端：多 VPS 的 Claude 运行环境管理",
+  "productName": "SmartRouter Manager",
+  "version": "2.0.0",
+  "description": "SmartRouter Manager：多 VPS 的 Claude 运行环境管理",
   "author": "云居一号",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -36,7 +36,7 @@
   },
   "build": {
     "appId": "io.github.claudefans.manager",
-    "productName": "SmartRouter管理端",
+    "productName": "SmartRouter Manager",
     "electronVersion": "39.8.10",
     "npmRebuild": false,
     "directories": {
@@ -61,6 +61,7 @@
       "icon": "resources/icon.ico"
     },
     "nsis": {
+      "artifactName": "SmartRouter-Manager-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false

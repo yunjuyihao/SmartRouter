@@ -1,15 +1,15 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { CLAUDE_SEARCH_NANOS, CODEX_IMAGE_NANOS, CODEX_SEARCH_NANOS, modelKey, openAiModelKey, priceNanos, priceOpenAiNanos, type Tokens } from './pricing.js';
+import { CLAUDE_SEARCH_NANOS, CODEX_IMAGE_NANOS, CODEX_SEARCH_NANOS, modelKey, openAiModelKey, priceAgyNanos, priceNanos, priceOpenAiNanos, type Tokens } from './pricing.js';
 
 export interface UsageRecord extends Tokens {
   /** API 消息 ID：同一条回复在记录里会写多行，按它去重 */
   id: string;
   ts: number;
   model: string;
-  /** codex：Codex 的用量（按 OpenAI API 标准价折算）；没有即 Claude */
-  provider?: 'codex';
+  /** codex：Codex 的用量（按 OpenAI API 标准价折算）；agy：Antigravity 的用量；没有即 Claude */
+  provider?: 'codex' | 'agy';
   /** 按次计费（纳美元）：有它时不按 token 计价（Codex 的图片生成、联网搜索，Claude 的 WebSearch） */
   fixedNanos?: number;
 }
@@ -407,7 +407,7 @@ export function summarize(records: UsageRecord[], opts: { days: number; rate: nu
   for (const r of records) {
     if (r.ts < since) continue;
     // Codex 实际用的是 ChatGPT 订阅；这里按 OpenAI API 标准价折算，便于和 Claude 对比
-    const nanos = r.fixedNanos ?? (r.provider === 'codex' ? priceOpenAiNanos(r.model, r) : priceNanos(r.model, r));
+    const nanos = r.fixedNanos ?? (r.provider === 'codex' ? priceOpenAiNanos(r.model, r) : r.provider === 'agy' ? priceAgyNanos(r.model, r) : priceNanos(r.model, r));
     if (nanos === null) unpriced.add(r.model);
     const cost = nanos ?? 0;
     add(totals, r, cost, opts.rate);

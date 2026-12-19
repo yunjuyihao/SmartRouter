@@ -52,13 +52,14 @@ body { background: #f5f5f7; font-family: -apple-system, "Segoe UI", "Microsoft Y
 .key-provider:not(.on) { opacity: .35; }
 .key-provider.on.claude { color: #d97757; border-color: #f2c4b2; background: #fdf3ef; }
 .key-provider.on.codex { color: #1f1f1f; border-color: #bfbfbf; background: #f5f5f5; }
+.key-provider.on.agy { color: #4a8af4; border-color: #b8d0fb; background: #eef4fe; }
 .key-provider:hover:not(:disabled) { border-color: #1677ff; }
 .key-provider:not(.on):hover:not(:disabled) { opacity: .6; }
 .key-provider:disabled { cursor: not-allowed; }
 
-/* 用量统计（全部服务器）：每台服务器分 Claude Code / Codex 两栏 */
+/* 用量统计（全部服务器）：每台服务器分 Claude Code / Codex / Antigravity 三栏 */
 .uo-list { display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 300px); overflow: auto; }
-.uo-providers { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.uo-providers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
 .uo-provider { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .uo-head { display: flex; align-items: center; gap: 8px; font-size: 14px; flex-wrap: wrap; }
 .uo-spacer { flex: 1; }
@@ -79,6 +80,6 @@ body { background: #f5f5f7; font-family: -apple-system, "Segoe UI", "Microsoft Y
 .uo-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .uo-val { color: #999; text-align: right; }
 
-/* 网关中心 Token 用量：每把 Key 两行（Claude / Codex），第二行不再重复 Key 名 */
+/* 网关中心 Token 用量：每把 Key 分几行（Claude / Codex / Antigravity），后面的行不再重复 Key 名 */
 .key-usage-first > td { border-bottom-color: #f7f7f7 !important; }
 .usage-provider { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }

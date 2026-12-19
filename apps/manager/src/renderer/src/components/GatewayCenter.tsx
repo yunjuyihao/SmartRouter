@@ -1,4 +1,4 @@
-import { ClaudeFilled, CopyOutlined, OpenAIOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ClaudeFilled, CopyOutlined, GeminiFilled, OpenAIOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
   Alert,
   App as AntApp,
@@ -127,6 +127,9 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
   const keys = status.keys ?? [];
   const keyNote = (id: string | null) => (id ? (keys.find((k) => k.id === id)?.note || id) : '');
   const providersSupported = Boolean(status.version) && !olderVersion(status.version!, '0.31.0');
+  // Antigravity 需要网关 0.35.0：更早的网关不认识这一类，不显示它的开关（发过去会被拒）
+  const agySupported = Boolean(status.version) && !olderVersion(status.version!, '0.35.0');
+  const keyProviders = agySupported ? ALL_PROVIDERS : ALL_PROVIDERS.filter((p) => p !== 'agy');
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
@@ -187,7 +190,8 @@ function ServerGateway({ server, status, onRefresh }: { server: ServerView; stat
                 title: '可用',
                 render: (_, k) => (
                   <KeyProviders
-                    value={k.providers ?? ALL_PROVIDERS}
+                    available={keyProviders}
+                    value={k.providers ?? keyProviders}
                     disabled={busy || !providersSupported}
                     hint={providersSupported ? undefined : '网关 0.31.0 起可以设置，请先更新网关'}
                     onChange={(providers, done) => void run(() => api.gateway.updateKey(server.id, k.id, { providers }), done)}
@@ -287,14 +291,15 @@ function NoteEditor({ value, onSave }: { value: string; onSave(v: string): void 
   );
 }
 
-/** 并发与排队：Claude、Codex 的并发数分开设（网关 0.28.0 起）；更早的网关只有一组合算的并发数 */
+/** 并发与排队：Claude、Codex 的并发数分开设（网关 0.28.0 起），Antigravity 也单独设（0.35.0 起）；更早的网关只有一组合算的并发数 */
 function LimitsCard({ limits, onSave }: { limits: GatewayLimits; onSave(l: GatewayLimits): void }) {
   const [form] = Form.useForm<GatewayLimits>();
   const split = limits.codexTotal !== undefined;
-  useEffect(() => form.setFieldsValue(limits), [limits.total, limits.perKey, limits.codexTotal, limits.codexPerKey, limits.queue]);
-  const row = (label: string, total: 'total' | 'codexTotal', perKey: 'perKey' | 'codexPerKey') => (
+  const agy = limits.agyTotal !== undefined;
+  useEffect(() => form.setFieldsValue(limits), [limits.total, limits.perKey, limits.codexTotal, limits.codexPerKey, limits.agyTotal, limits.agyPerKey, limits.queue]);
+  const row = (label: string, total: 'total' | 'codexTotal' | 'agyTotal', perKey: 'perKey' | 'codexPerKey' | 'agyPerKey') => (
     <Space size={0} wrap>
-      <span style={{ display: 'inline-block', width: 64 }}>{label}</span>
+      <span style={{ display: 'inline-block', width: 84 }}>{label}</span>
       <Form.Item label="整机同时运行" name={total} rules={[{ required: true }]}><InputNumber min={1} max={100} /></Form.Item>
       <Form.Item label="单 Key 同时运行" name={perKey} rules={[{ required: true }]}><InputNumber min={1} max={100} /></Form.Item>
     </Space>
@@ -307,6 +312,7 @@ function LimitsCard({ limits, onSave }: { limits: GatewayLimits; onSave(l: Gatew
             <>
               {row('Claude', 'total', 'perKey')}
               {row('Codex', 'codexTotal', 'codexPerKey')}
+              {agy && row('Antigravity', 'agyTotal', 'agyPerKey')}
             </>
           ) : (
             <>
@@ -315,7 +321,7 @@ function LimitsCard({ limits, onSave }: { limits: GatewayLimits; onSave(l: Gatew
             </>
           )}
           <Space wrap>
-            <Form.Item label="排队上限" name="queue" rules={[{ required: true }]} extra={split ? 'Claude、Codex 共用一个队列' : undefined}><InputNumber min={0} max={1000} /></Form.Item>
+            <Form.Item label="排队上限" name="queue" rules={[{ required: true }]} extra={split ? (agy ? 'Claude、Codex、Antigravity 共用一个队列' : 'Claude、Codex 共用一个队列') : undefined}><InputNumber min={0} max={1000} /></Form.Item>
             <Form.Item><Button htmlType="submit">保存</Button></Form.Item>
           </Space>
         </Space>
@@ -496,16 +502,17 @@ function tlsTag(tls: NonNullable<GatewayStatusView['tls']>) {
 const PROVIDER_ITEMS: Array<{ id: KeyProvider; label: string; icon: ReactNode }> = [
   { id: 'claude', label: 'Claude', icon: <ClaudeFilled /> },
   { id: 'codex', label: 'Codex', icon: <OpenAIOutlined /> },
+  { id: 'agy', label: 'Antigravity', icon: <GeminiFilled /> },
 ];
 const ALL_PROVIDERS: KeyProvider[] = PROVIDER_ITEMS.map((p) => p.id);
 
-/** 这把 Key 能用的对话类型：亮 = 已开通，灰 = 未开通，点一下切换。两个都关时 Key 仍能连上、看项目和历史，只是不能对话。 */
-function KeyProviders({ value, disabled, hint, onChange }: { value: KeyProvider[]; disabled: boolean; hint?: string; onChange(next: KeyProvider[], done: string): void }) {
+/** 这把 Key 能用的对话类型：亮 = 已开通，灰 = 未开通，点一下切换。全关时 Key 仍能连上、看项目和历史，只是不能对话。 */
+function KeyProviders({ available, value, disabled, hint, onChange }: { available: KeyProvider[]; value: KeyProvider[]; disabled: boolean; hint?: string; onChange(next: KeyProvider[], done: string): void }) {
   return (
     <Space size={4}>
-      {PROVIDER_ITEMS.map(({ id, label, icon }) => {
+      {PROVIDER_ITEMS.filter(({ id }) => available.includes(id)).map(({ id, label, icon }) => {
         const on = value.includes(id);
-        const next = on ? value.filter((p) => p !== id) : ALL_PROVIDERS.filter((p) => p === id || value.includes(p));
+        const next = on ? value.filter((p) => p !== id) : available.filter((p) => p === id || value.includes(p));
         return (
           <Tooltip key={id} title={hint ?? `${label}：${on ? '已开通，点击关闭' : '未开通，点击开通'}`}>
             <span>
@@ -567,11 +574,12 @@ type UsageKey = GatewayUsageView['keys'][number];
 type UsageRow = { rid: string; key: UsageKey; provider: KeyProvider; first: boolean; totals: UsageTotals; byDay?: Array<UsageTotals & { date: string }> };
 const ZERO: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, requests: 0, costUsd: 0, costCny: 0 };
 
-/** 每把 Key 拆成 Claude、Codex 两行（网关还不统计 Codex 时只有 Claude 一行）。 */
+/** 每把 Key 拆成 Claude、Codex、Antigravity 各一行（网关还不统计的那一家没有这一行）。 */
 function usageRows(data: GatewayUsageView): UsageRow[] {
   return data.keys.flatMap((k) => [
     { rid: `${k.id}:claude`, key: k, provider: 'claude' as const, first: true, totals: k.totals, byDay: k.byDay },
     ...(data.codex ? [{ rid: `${k.id}:codex`, key: k, provider: 'codex' as const, first: false, totals: k.codex?.totals ?? ZERO, byDay: k.codex?.byDay }] : []),
+    ...(data.agy ? [{ rid: `${k.id}:agy`, key: k, provider: 'agy' as const, first: false, totals: k.agy?.totals ?? ZERO, byDay: k.agy?.byDay }] : []),
   ]);
 }
 
@@ -611,9 +619,10 @@ function UsageCard({ serverId }: { serverId: string }) {
       {data && (
         <>
           {data.codex ? (
-            <Descriptions size="small" column={2}>
+            <Descriptions size="small" column={data.agy ? 3 : 2}>
               <Descriptions.Item label="Claude 费用">{yuan(data.totals.costCny)}<Typography.Text type="secondary">（{tok(all(data.totals))} tokens · {data.totals.requests} 次）</Typography.Text></Descriptions.Item>
               <Descriptions.Item label="Codex 费用">{yuan(data.codex.totals.costCny)}<Typography.Text type="secondary">（{tok(all(data.codex.totals))} tokens · {data.codex.totals.requests} 次）</Typography.Text></Descriptions.Item>
+              {data.agy && <Descriptions.Item label="Antigravity 费用">{yuan(data.agy.totals.costCny)}<Typography.Text type="secondary">（{tok(all(data.agy.totals))} tokens · {data.agy.totals.requests} 次）</Typography.Text></Descriptions.Item>}
             </Descriptions>
           ) : (
             <Descriptions size="small" column={3}>
@@ -652,6 +661,8 @@ function UsageCard({ serverId }: { serverId: string }) {
                       render: (_: unknown, r: UsageRow) =>
                         r.provider === 'claude' ? (
                           <span className="usage-provider"><ClaudeFilled style={{ color: '#d97757' }} />Claude</span>
+                        ) : r.provider === 'agy' ? (
+                          <span className="usage-provider"><GeminiFilled style={{ color: '#4a8af4' }} />Antigravity</span>
                         ) : (
                           <span className="usage-provider"><OpenAIOutlined />Codex</span>
                         ),
@@ -663,7 +674,7 @@ function UsageCard({ serverId }: { serverId: string }) {
               { title: '缓存读', render: (_, r) => tok(r.totals.cacheRead) },
               { title: '缓存写', render: (_, r) => tok(r.totals.cacheWrite) },
               { title: '请求', render: (_, r) => r.totals.requests },
-              { title: '费用', render: (_, r) => (r.provider === 'codex' && !r.totals.requests ? '—' : yuan(r.totals.costCny)) },
+              { title: '费用', render: (_, r) => (r.provider !== 'claude' && !r.totals.requests ? '—' : yuan(r.totals.costCny)) },
               {
                 title: '',
                 render: (_, r) =>
@@ -680,9 +691,9 @@ function UsageCard({ serverId }: { serverId: string }) {
             ]}
           />
           <Typography.Paragraph type="secondary" style={{ marginTop: 8, fontSize: 12, marginBottom: 0 }}>
-            {data.codex ? 'Claude 按 Anthropic、Codex 按 OpenAI 的官方 API 标准价折算' : '按 Claude 官方 API 标准价折算'}，汇率固定 1 美元 = {data.rate} 元。只统计划给各 Key 的项目；归零过的 Key 只算归零之后的用量。
-            {data.codex && ' 每把 Key 分 Claude、Codex 两行，点行首的加号看每日费用。实际用的是订阅，并不按此计费，数字用于了解用量规模。'}
-            {[...data.unpricedModels, ...(data.codex?.unpricedModels ?? [])].length > 0 && ` 未知价格的模型：${[...data.unpricedModels, ...(data.codex?.unpricedModels ?? [])].join('、')}。`}
+            {data.codex ? `Claude 按 Anthropic、Codex 按 OpenAI 的官方 API 标准价折算${data.agy ? '，Antigravity 里的 Claude 模型按 Anthropic 的价格（Gemini 暂未计价）' : ''}` : '按 Claude 官方 API 标准价折算'}，汇率固定 1 美元 = {data.rate} 元。只统计划给各 Key 的项目；归零过的 Key 只算归零之后的用量。
+            {data.codex && ` 每把 Key 分 ${data.agy ? 'Claude、Codex、Antigravity 三' : 'Claude、Codex 两'}行，点行首的加号看每日费用。实际用的是订阅，并不按此计费，数字用于了解用量规模。`}
+            {[...data.unpricedModels, ...(data.codex?.unpricedModels ?? []), ...(data.agy?.unpricedModels ?? [])].length > 0 && ` 未知价格的模型：${[...data.unpricedModels, ...(data.codex?.unpricedModels ?? []), ...(data.agy?.unpricedModels ?? [])].join('、')}。`}
           </Typography.Paragraph>
         </>
       )}

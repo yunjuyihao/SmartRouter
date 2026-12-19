@@ -6,7 +6,7 @@ import { diagLog, diagPath, diagStartup, watchWindow } from './diag';
 import { GatewayClient, GatewayHttpError } from './gateway';
 import { HostBridge } from './hostbridge';
 import { KeyStore } from './keys';
-import { migrateUserData } from './migrate';
+import { keepLegacyDataDir, migrateUserData } from './migrate';
 import { Settings } from './settings';
 import { parseTicket, type Ticket } from './ticket';
 
@@ -51,7 +51,7 @@ function setupTray() {
   if (tray) return;
   try {
     tray = new Tray(nativeImage.createFromPath(iconPath()).resize({ width: 16, height: 16 }));
-    tray.setToolTip('SmartRouter客户端');
+    tray.setToolTip('SmartRouter Client');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '显示主窗口', click: showWindow },
       { type: 'separator' },
@@ -61,7 +61,7 @@ function setupTray() {
         : { label: '打开显卡加速并重启', click: () => relaunch(true) },
       { label: '打开诊断记录', click: () => openDiagnostics() },
       { type: 'separator' },
-      { label: '退出 SmartRouter客户端', click: () => app.quit() },
+      { label: '退出 SmartRouter Client', click: () => app.quit() },
     ]));
     tray.on('click', showWindow);
     tray.on('double-click', showWindow);
@@ -117,7 +117,8 @@ function opensshPayload(): string {
   return existsSync(packaged) ? packaged : join(app.getAppPath(), 'resources', 'openssh', 'OpenSSH-Win64.zip');
 }
 
-// 改名前（claudefans 客户端）保存的 Key 与设置
+// 中文名时期（SmartRouter客户端）的数据目录照旧用；更早改名前（claudefans 客户端）保存的 Key 与设置复制过来
+keepLegacyDataDir('SmartRouter客户端');
 migrateUserData('claudefans 客户端', 'keys.json');
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -140,7 +141,7 @@ function createWindow() {
     height: 820,
     minWidth: 900,
     minHeight: 560,
-    title: 'SmartRouter客户端',
+    title: 'SmartRouter Client',
     icon: join(__dirname, '../../resources/icon.png'),
     show: false,
     autoHideMenuBar: true,
@@ -308,12 +309,14 @@ async function start() {
   handle('api:sessions', (projectId: string, offset = 0) =>
     requireClient().http<{ sessions: SessionSummary[]; hasMore?: boolean; total?: number }>('GET', `/v1/projects/${enc(projectId)}/sessions?limit=50&offset=${offset}`));
   handle('api:createSession', (projectId: string, provider?: Provider) =>
-    requireClient().http<{ sessionId: string }>('POST', '/v1/sessions', provider === 'codex' ? { projectId, provider } : { projectId }));
-  handle('api:sessionProvider', async (sessionId: string) =>
-    (await requireClient().http<{ provider?: string }>('GET', `/v1/sessions/${encodeURIComponent(sessionId)}`)).provider === 'codex' ? 'codex' : 'claude');
+    requireClient().http<{ sessionId: string }>('POST', '/v1/sessions', provider && provider !== 'claude' ? { projectId, provider } : { projectId }));
+  handle('api:sessionProvider', async (sessionId: string): Promise<Provider> => {
+    const { provider } = await requireClient().http<{ provider?: string }>('GET', `/v1/sessions/${encodeURIComponent(sessionId)}`);
+    return provider === 'codex' || provider === 'agy' ? provider : 'claude';
+  });
   handle('api:providers', async () => {
     try {
-      return (await requireClient().http<{ providers: ProviderOption[] }>('GET', '/v1/providers')).providers;
+      return (await requireClient().http<{ providers: ProviderOption[] }>('GET', '/v1/providers?agy=1')).providers;
     } catch (error) {
       // 网关 0.24.0 以前只有 Claude
       if (error instanceof GatewayHttpError && error.status === 404) return [{ id: 'claude', label: 'Claude Code', ready: true }] satisfies ProviderOption[];
@@ -329,7 +332,7 @@ async function start() {
   handle('api:archiveSession', (sessionId: string) => requireClient().http('DELETE', `/v1/sessions/${enc(sessionId)}`));
   handle('api:search', async (q: string) => (await requireClient().http<{ results: SearchResult[] }>('GET', `/v1/search?q=${enc(String(q).slice(0, 200))}`, undefined, 30_000)).results);
   handle('api:models', async (provider?: Provider) => {
-    const data = await requireClient().http<{ models?: { OPTIONS?: ModelOption[] } }>('GET', provider === 'codex' ? '/v1/models?provider=codex' : '/v1/models');
+    const data = await requireClient().http<{ models?: { OPTIONS?: ModelOption[] } }>('GET', provider && provider !== 'claude' ? `/v1/models?provider=${provider}` : '/v1/models');
     return data.models?.OPTIONS ?? [];
   });
 

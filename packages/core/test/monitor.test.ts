@@ -29,3 +29,29 @@ describe('ServerMonitor Codex 额度', () => {
     expect(m.snapshot().codexQuota.error).toMatch(/没有可用的 Codex/);
   });
 });
+
+describe('ServerMonitor Antigravity 额度', () => {
+  const takeAgy = (m: ServerMonitor, q: GatewayQuota | null, refreshed: boolean) =>
+    (m as unknown as { takeAgy(q: GatewayQuota | null, r: boolean): void }).takeAgy(q, refreshed);
+  const groups = [
+    { name: 'Gemini', fiveHourUsed: 1, weeklyUsed: 38, weeklyResetsAt: 5000 },
+    { name: 'Claude and GPT', fiveHourUsed: 0, weeklyUsed: 50 },
+  ];
+
+  it('按模型分组采用，缓存只在更新时采用；失败时保留之前的数值', () => {
+    const m = monitor();
+    takeAgy(m, { ...claude, agy: { state: 'available', groups, at: 2000 } }, false);
+    expect(m.snapshot().agyQuota).toEqual({ value: { groups }, at: 2000 });
+    takeAgy(m, { ...claude, agy: { state: 'available', groups: [], at: 1500 } }, false);
+    expect(m.snapshot().agyQuota.value?.groups).toHaveLength(2);
+    takeAgy(m, { ...claude, agy: { state: 'unavailable', reason: '服务器上的 Antigravity 还没登录', at: 3000 } }, true);
+    expect(m.snapshot().agyQuota).toMatchObject({ value: { groups }, at: 2000, error: '服务器上的 Antigravity 还没登录' });
+  });
+
+  it('服务器上没有 Antigravity：不显示，也不算错误', () => {
+    const m = monitor();
+    takeAgy(m, { ...claude, agy: { state: 'available', groups, at: 2000 } }, true);
+    takeAgy(m, claude, true);
+    expect(m.snapshot().agyQuota).toEqual({});
+  });
+});

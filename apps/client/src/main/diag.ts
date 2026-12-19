@@ -90,7 +90,7 @@ export function watchWindow(win: BrowserWindow, opts: WatchOptions): void {
     hungSince = Date.now();
     diagLog(`界面无响应（${how}，${since()}）`);
     diagLog('界面 JS 调用栈：\n' + (await jsStack(win)));
-    void prompt('界面没有响应', `SmartRouter客户端的界面卡住了，诊断记录已保存（${diagPath()}）。`);
+    void prompt('界面没有响应', `SmartRouter Client 的界面卡住了，诊断记录已保存（${diagPath()}）。`);
   };
   const recover = () => {
     if (!hungSince) return;
@@ -149,7 +149,7 @@ export function watchWindow(win: BrowserWindow, opts: WatchOptions): void {
     if (painted || win.isDestroyed()) return;
     diagLog(`界面 20 秒没有画出来（${win.webContents.isLoading() ? '还在加载' : '已加载'}）`);
     win.show();
-    void prompt('界面没有显示出来', `SmartRouter客户端的界面启动后一直没有画出来，诊断记录已保存（${diagPath()}）。`);
+    void prompt('界面没有显示出来', `SmartRouter Client 的界面启动后一直没有画出来，诊断记录已保存（${diagPath()}）。`);
   }, 20_000);
 
   app.on('child-process-gone', (_e, d) => {

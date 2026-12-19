@@ -113,7 +113,7 @@ Claude 5 小时与本周额度由服务器上的 Claude Code `/usage` 读取（�
 
 ## 数据位置
 
-- 管理端：`%APPDATA%\SmartRouter管理端`（服务器登录信息用 Windows DPAPI 加密）；客户端：`%APPDATA%\SmartRouter客户端`（Key 同样加密）。改名前的 `claudefans` 目录在首次启动时自动复制过来，旧目录保留。
+- 管理端：`%APPDATA%\SmartRouter Manager`（服务器登录信息用 Windows DPAPI 加密）；客户端：`%APPDATA%\SmartRouter Client`（Key 同样加密）。1.23 及以前软件名是中文，装过的电脑继续用原来的 `%APPDATA%\SmartRouter管理端`、`%APPDATA%\SmartRouter客户端`。改名前的 `claudefans` 目录在首次启动时自动复制过来，旧目录保留。
 - 本机远程控制：`C:\ProgramData\claudefans\hostbridge`（只监听 127.0.0.1、只允许公钥登录、只允许当前用户的 sshd）。
 - 服务器上的本机远程控制配置：`~/.ssh/claudefans-hosts/<keyId>/`（登录密钥、固定指纹的 known_hosts、ssh 配置）。配置开启连接复用（控制套接字 `cm`，空闲 10 分钟断开），一次任务里的命令共用一条回连通道。
 - 网关证书：状态目录下的 `acme/`（Let's Encrypt 账户私钥 `account.pem`、服务器私钥 `key.pem`、证书链 `cert.pem`）。0.18.0 以前的 `ca.pem`、`anchor.pem` 等不再使用。

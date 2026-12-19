@@ -25,3 +25,16 @@ export function migrateUserData(oldName: string, marker: string): void {
     console.error('迁移旧数据目录失败', error);
   }
 }
+
+/**
+ * 2.0 起软件名改成英文，数据目录默认也会跟着换名。装过中文名版本的电脑继续用原来的目录
+ * （SmartRouter客户端：Key、设置、加密密钥都在里面），不搬也不复制。必须在 requestSingleInstanceLock 之前调用。
+ */
+export function keepLegacyDataDir(name: string): void {
+  try {
+    const legacy = join(app.getPath('appData'), name);
+    if (existsSync(legacy)) app.setPath('userData', legacy);
+  } catch (error) {
+    console.error('沿用旧数据目录失败', error);
+  }
+}

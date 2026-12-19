@@ -94,7 +94,7 @@ export function App() {
       <>
     {/* 一体式标题栏：可拖动窗口；右侧留给系统的最小化/最大化/关闭按钮 */}
     <div className="titlebar">
-      <span>SmartRouter客户端</span>
+      <span>SmartRouter Client</span>
       <span style={{ flex: 1 }} />
       <Button
         type="text"

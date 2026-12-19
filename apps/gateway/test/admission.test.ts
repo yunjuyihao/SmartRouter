@@ -5,9 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { Admission, type Job } from '../src/admission.js';
 import { GatewayState, digestOf } from '../src/state.js';
 
-const limits = { total: 4, perKey: 1, codexTotal: 4, codexPerKey: 1, queue: 12 };
-const one = (queue: number) => ({ total: 1, perKey: 1, codexTotal: 1, codexPerKey: 1, queue });
-function job(keyId: string, sessionId: string, log: string[], provider?: 'claude' | 'codex'): Job {
+const limits = { total: 4, perKey: 1, codexTotal: 4, codexPerKey: 1, agyTotal: 4, agyPerKey: 1, queue: 12 };
+const one = (queue: number) => ({ total: 1, perKey: 1, codexTotal: 1, codexPerKey: 1, agyTotal: 1, agyPerKey: 1, queue });
+function job(keyId: string, sessionId: string, log: string[], provider?: 'claude' | 'codex' | 'agy'): Job {
   return { keyId, sessionId, provider, enqueuedAt: Date.now(), dispatch: () => log.push(sessionId) };
 }
 
@@ -52,8 +52,22 @@ describe('Admission', () => {
     expect(log).toEqual(['s1', 's2']);
   });
 
+  it('counts Antigravity against its own limits too', () => {
+    const a = new Admission(() => ({ total: 1, perKey: 1, codexTotal: 1, codexPerKey: 1, agyTotal: 2, agyPerKey: 1, queue: 10 }));
+    const log: string[] = [];
+    expect(a.admit(job('A', 'c1', log)).status).toBe('started');
+    expect(a.admit(job('A', 'x1', log, 'codex')).status).toBe('started');
+    // Claude、Codex 都满了，Antigravity 照样能跑；单 Key 上限也分开算
+    expect(a.admit(job('A', 'g1', log, 'agy')).status).toBe('started');
+    expect(a.admit(job('A', 'g2', log, 'agy'))).toEqual({ status: 'queued', position: 1 });
+    expect(a.admit(job('B', 'g3', log, 'agy')).status).toBe('started');
+    expect(a.snapshot()).toMatchObject({ byProvider: { claude: { active: 1 }, codex: { active: 1 }, agy: { active: 2, queued: 1 } } });
+    a.release('g1');
+    expect(log).toEqual(['c1', 'x1', 'g1', 'g3', 'g2']);
+  });
+
   it('counts Claude and Codex against separate limits', () => {
-    const a = new Admission(() => ({ total: 1, perKey: 1, codexTotal: 2, codexPerKey: 2, queue: 10 }));
+    const a = new Admission(() => ({ total: 1, perKey: 1, codexTotal: 2, codexPerKey: 2, agyTotal: 1, agyPerKey: 1, queue: 10 }));
     const log: string[] = [];
     expect(a.admit(job('A', 'c1', log)).status).toBe('started');
     // Claude 已满：同一把 Key 的 Codex 对话照样能跑，单 Key 上限也分开算
@@ -95,9 +109,9 @@ describe('GatewayState', () => {
     const d = dir();
     writeFileSync(join(d, 'state.json'), JSON.stringify({ version: 1, keys: [], limits: { total: 6, perKey: 2, queue: 9 } }));
     const s = new GatewayState(d);
-    expect(s.limits).toEqual({ total: 6, perKey: 2, codexTotal: 6, codexPerKey: 2, queue: 9 });
+    expect(s.limits).toEqual({ total: 6, perKey: 2, codexTotal: 6, codexPerKey: 2, agyTotal: 6, agyPerKey: 2, queue: 9 });
     s.setLimits({ codexTotal: 3 });
-    expect(new GatewayState(d).limits).toEqual({ total: 6, perKey: 2, codexTotal: 3, codexPerKey: 2, queue: 9 });
+    expect(new GatewayState(d).limits).toEqual({ total: 6, perKey: 2, codexTotal: 3, codexPerKey: 2, agyTotal: 6, agyPerKey: 2, queue: 9 });
     expect(() => s.setLimits({ codexPerKey: 0 })).toThrow();
   });
   it('keeps a project owned by one key only and requires revoke before delete', () => {

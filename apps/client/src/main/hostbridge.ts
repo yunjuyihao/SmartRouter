@@ -104,7 +104,7 @@ export function explainNoResult(r: { code: number; out: string }, log: string[])
   if (r.code === 1223 || /CF_UAC_CANCELED|canceled|cancelled|取消|1223/i.test(r.out)) return '你取消了管理员授权';
   if (/ENOENT|ETIMEDOUT|spawn /i.test(r.out)) return `无法启动 PowerShell（${detail}）。请确认系统的 Windows PowerShell 没有被删除或禁用`;
   if (log.length === 0)
-    return '安装脚本没有运行：多半是安全软件（如 360、火绒、电脑管家）拦截了以管理员身份运行的 PowerShell。请在安全软件里允许 SmartRouter客户端后重试'
+    return '安装脚本没有运行：多半是安全软件（如 360、火绒、电脑管家）拦截了以管理员身份运行的 PowerShell。请在安全软件里允许 SmartRouter Client 后重试'
       + `（退出码 ${r.code}${detail ? '，' + detail : ''}）`;
   const last = (log.at(-1) ?? '').replace(/^\d\d:\d\d:\d\d /, '');
   return `安装中途停止了（最后一步：${last}；退出码 ${r.code}）。可能被安全软件结束了，请在安全软件里允许后重试`;
@@ -144,7 +144,7 @@ export class HostBridge {
 
   /** 以管理员身份运行安装脚本（弹出一次 UAC）。 */
   async install(): Promise<void> {
-    if (!existsSync(this.payload)) throw new Error('缺少 OpenSSH 安装包，请重新安装 SmartRouter客户端');
+    if (!existsSync(this.payload)) throw new Error('缺少 OpenSSH 安装包，请重新安装 SmartRouter Client');
     const digest = createHash('sha256').update(readFileSync(this.payload)).digest('hex');
     if (digest !== OPENSSH_SHA256) throw new Error('OpenSSH 安装包校验失败，已停止安装');
     const { sid, username } = await currentAccount();

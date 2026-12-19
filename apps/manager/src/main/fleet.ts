@@ -77,6 +77,7 @@ export class Fleet extends EventEmitter {
           egress: m.egress,
           quota: m.quota,
           codexQuota: m.codexQuota,
+          agyQuota: m.agyQuota,
           gateway: m.gateway,
         } satisfies ServerView,
       ];

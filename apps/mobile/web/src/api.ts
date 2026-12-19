@@ -302,12 +302,14 @@ export const api: ClientApi = {
     },
     pickFolder: async () => null,
     sessions: (projectId, offset = 0) => http<{ sessions: SessionSummary[]; hasMore?: boolean; total?: number }>('GET', `/v1/projects/${enc(projectId)}/sessions?limit=50&offset=${offset}`),
-    createSession: (projectId, provider) => http<{ sessionId: string }>('POST', '/v1/sessions', provider === 'codex' ? { projectId, provider } : { projectId }),
-    sessionProvider: async (sessionId) =>
-      (await http<{ provider?: string }>('GET', `/v1/sessions/${encodeURIComponent(sessionId)}`)).provider === 'codex' ? 'codex' : 'claude',
+    createSession: (projectId, provider) => http<{ sessionId: string }>('POST', '/v1/sessions', provider && provider !== 'claude' ? { projectId, provider } : { projectId }),
+    sessionProvider: async (sessionId) => {
+      const { provider } = await http<{ provider?: string }>('GET', `/v1/sessions/${encodeURIComponent(sessionId)}`);
+      return provider === 'codex' || provider === 'agy' ? provider : 'claude';
+    },
     providers: async () => {
       try {
-        return (await http<{ providers: ProviderOption[] }>('GET', '/v1/providers')).providers;
+        return (await http<{ providers: ProviderOption[] }>('GET', '/v1/providers?agy=1')).providers;
       } catch (error) {
         // 网关 0.24.0 以前只有 Claude
         if ((error as { status?: number }).status === 404) return [{ id: 'claude', label: 'Claude Code', ready: true }];
@@ -321,7 +323,7 @@ export const api: ClientApi = {
     },
     renameSession: async (sessionId, summary) => void (await http('PUT', `/v1/sessions/${enc(sessionId)}`, { summary })),
     archiveSession: async (sessionId) => void (await http('DELETE', `/v1/sessions/${enc(sessionId)}`)),
-    models: async (provider) => (await http<{ models?: { OPTIONS?: ModelOption[] } }>('GET', provider === 'codex' ? '/v1/models?provider=codex' : '/v1/models')).models?.OPTIONS ?? [],
+    models: async (provider) => (await http<{ models?: { OPTIONS?: ModelOption[] } }>('GET', provider && provider !== 'claude' ? `/v1/models?provider=${provider}` : '/v1/models')).models?.OPTIONS ?? [],
     search: async (q) => (await http<{ results: SearchResult[] }>('GET', `/v1/search?q=${enc(String(q).slice(0, 200))}`, undefined, 30_000)).results,
     running: async () => (await http<{ running: RunningSession[] }>('GET', '/v1/running')).running,
     interjections: async (sessionId) => (await http<{ interjections: Interjection[] }>('GET', `/v1/sessions/${enc(sessionId)}/interjections`)).interjections,

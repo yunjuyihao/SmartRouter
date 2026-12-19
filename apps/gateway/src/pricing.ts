@@ -102,3 +102,19 @@ export function priceOpenAiNanos(model: string, t: Tokens): number | null {
   const k = long ? 2 : 1;
   return (t.input * inp + t.cacheRead * read + t.cacheWrite * (write ?? inp)) * k + t.output * out * (long ? 1.5 : 1);
 }
+
+/**
+ * Antigravity（agy）的 Gemini 模型价格，单位：纳美元 / token，顺序为 输入、输出、缓存读取。
+ * agy 里的模型（Gemini Neon、Carbon、Helium、Hydrogen、Orchestrator）还没有对应的公开 API 价格，暂时留空：
+ * 这些用量照常统计 token，费用记 0 并在用量面板里标为"未计价"。有了价格后按模型名（不带 -low/-high 等后缀）补在这里。
+ */
+const GEMINI_RATES: Record<string, readonly [number, number, number]> = {};
+
+/** 按标准价估算 Antigravity 一次请求的费用（纳美元）：其中的 Claude 模型按 Claude API 价格；未知模型返回 null。 */
+export function priceAgyNanos(model: string, t: Tokens): number | null {
+  if (model.startsWith('claude-')) return priceNanos(model, t);
+  const rates = GEMINI_RATES[model];
+  if (!rates) return null;
+  const [inp, out, read] = rates;
+  return (t.input + t.cacheWrite) * inp + t.output * out + t.cacheRead * read;
+}

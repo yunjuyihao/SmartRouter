@@ -38,7 +38,7 @@ export function Setup() {
         </Typography.Title>
         {!isApple() && (
           <Typography.Paragraph type="secondary">
-            这是给 iPhone 准备的网页版。电脑请安装 SmartRouter客户端，安卓手机请安装 SmartRouter 安卓版。
+            这是给 iPhone 准备的网页版。电脑请安装 SmartRouter Client，安卓手机请安装 SmartRouter 安卓版。
           </Typography.Paragraph>
         )}
         <Typography.Paragraph type="secondary">第一次使用需要下面两步，只做一次。请使用 Safari。</Typography.Paragraph>

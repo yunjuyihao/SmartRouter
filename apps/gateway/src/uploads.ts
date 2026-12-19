@@ -13,6 +13,8 @@ export interface UploadRecord {
   /** Word / PPT / Excel 附件另存的文字版（同样在 CloudCLI 的附件目录里） */
   /** 旧版本（1.2）给 Word / PPT / Excel 另存的文字版：到期与原文件一并删除 */
   text?: { path: string; name: string };
+  /** 图片内容的 sha256（对 Base64 文本算，见 historyimages.ts）：对话记录里认出这张图，直接给原路径 */
+  digest?: string;
 }
 
 /**
@@ -42,6 +44,12 @@ export class UploadStore {
 
   get(path: string): UploadRecord | undefined {
     return this.map.get(path);
+  }
+
+  /** 按图片指纹找这把 Key 上传、文件还在的那一张 */
+  findImage(digest: string, keyId: string): { path: string; name?: string } | undefined {
+    for (const [path, r] of this.map) if (r.digest === digest && r.keyId === keyId && existsSync(path)) return { path, name: r.name };
+    return undefined;
   }
 
   set(path: string, record: UploadRecord) {

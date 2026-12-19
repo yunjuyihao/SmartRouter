@@ -42,6 +42,8 @@ export class Ownership {
     private readonly cloud: CloudCli,
     private readonly state: GatewayState,
     private readonly workRoot: string,
+    /** 不在 CloudCLI 里的会话（Antigravity 对话由网关自己记录）：所在项目与类型 */
+    private readonly local?: (sessionId: string) => { path: string; provider: string } | undefined,
   ) {}
 
   async allProjects(maxAgeMs = 3_000): Promise<CloudProject[]> {
@@ -104,13 +106,17 @@ export class Ownership {
   /** 会话所在项目路径；会话不存在返回 null。项目路径不会变，结果可永久缓存。 */
   async sessionPath(sessionId: string): Promise<string | null> {
     if (!/^[A-Za-z0-9-]{8,80}$/.test(sessionId)) return null;
+    const local = this.local?.(sessionId);
+    if (local) return local.path;
     if (this.sessionPaths.has(sessionId)) return this.sessionPaths.get(sessionId)!;
     return (await this.details(sessionId))?.path ?? null;
   }
 
-  /** 会话是 Claude 还是 Codex（新建时定下，之后不变，可永久缓存）；查不到按 Claude 算。 */
+  /** 会话是 Claude、Codex 还是 Antigravity（新建时定下，之后不变，可永久缓存）；查不到按 Claude 算。 */
   async sessionProvider(sessionId: string): Promise<string> {
     if (!/^[A-Za-z0-9-]{8,80}$/.test(sessionId)) return 'claude';
+    const local = this.local?.(sessionId);
+    if (local) return local.provider;
     const cached = this.sessionProviders.get(sessionId);
     if (cached) return cached;
     return (await this.details(sessionId))?.provider ?? 'claude';

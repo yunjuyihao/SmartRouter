@@ -37,6 +37,8 @@ export interface ServerView {
     secondaryResetsAt?: number;
     plan?: string;
   }>;
+  /** Antigravity 额度（网关 0.35.0 起，和 Claude 额度一起刷新）：按模型分组，各有 5 小时与每周两个窗口；服务器上没有 agy 时为空 */
+  agyQuota: Observed<{ groups: AgyQuotaGroup[] }>;
   /** SmartRouter 网关当前运行/排队数（每 10 秒） */
   gateway: Observed<{ installed: boolean; active?: number; queued?: number; limits?: GatewayLimits; byProvider?: GatewayLoadByProvider; error?: string }>;
 }
@@ -65,11 +67,24 @@ export interface GatewayLimits {
   codexTotal?: number;
   /** Codex 对话：单 Key 同时运行数（网关 0.28.0 起） */
   codexPerKey?: number;
+  /** Antigravity 对话：整机同时运行数（网关 0.35.0 起） */
+  agyTotal?: number;
+  /** Antigravity 对话：单 Key 同时运行数（网关 0.35.0 起） */
+  agyPerKey?: number;
   queue: number;
 }
 
-/** 按对话类型分的运行/排队数（网关 0.28.0 起） */
-export type GatewayLoadByProvider = Record<'claude' | 'codex', { active: number; queued: number }>;
+export interface AgyQuotaGroup {
+  /** 例如 Gemini、Claude and GPT */
+  name: string;
+  fiveHourUsed?: number;
+  fiveHourResetsAt?: number;
+  weeklyUsed?: number;
+  weeklyResetsAt?: number;
+}
+
+/** 按对话类型分的运行/排队数（网关 0.28.0 起；agy 0.35.0 起） */
+export type GatewayLoadByProvider = Record<'claude' | 'codex', { active: number; queued: number }> & { agy?: { active: number; queued: number } };
 
 export interface GatewayKeyView {
   id: string;
@@ -82,11 +97,11 @@ export interface GatewayKeyView {
   usageResetAt?: number;
   /** 本机是否保存了完整凭证（可再复制） */
   saved?: boolean;
-  /** 能用的对话类型（网关 0.31.0 起）；没有这一项 = 两个都能用 */
+  /** 能用的对话类型（网关 0.31.0 起）；没有这一项 = 都能用 */
   providers?: KeyProvider[];
 }
 
-export type KeyProvider = 'claude' | 'codex';
+export type KeyProvider = 'claude' | 'codex' | 'agy';
 export type KeyPatch = { note?: string; revoked?: boolean; providers?: KeyProvider[] };
 
 /** 一把 Key 当前的运行情况 */
@@ -145,6 +160,9 @@ export interface CodexUsageView {
   unpricedModels?: string[];
 }
 
+/** Antigravity 的用量（网关 0.35.0 起）：经 agy 用的 Claude 模型按 Claude 价格折算，Gemini 暂不计价；结构同 Codex */
+export type AgyUsageView = CodexUsageView;
+
 /** CloudCLI 网页账户（维护模块显示） */
 export interface CloudLoginView {
   username: string | null;
@@ -157,14 +175,15 @@ export interface CloudLoginView {
 export interface GatewayUsageView {
   rate: number;
   days: number;
-  /** 顶层与每把 Key 的 totals 等字段只含 Claude；Codex 在 codex 里 */
+  /** 顶层与每把 Key 的 totals 等字段只含 Claude；Codex 在 codex 里，Antigravity 在 agy 里 */
   totals: UsageTotals;
   today: UsageTotals;
   /** byDay：网关 0.23.0 起每把 Key 都有逐日数据（按天从早到晚，含没有用量的日子） */
-  keys: Array<{ id: string; note: string; revoked: boolean; usageResetAt?: number | null; totals: UsageTotals; today: UsageTotals; byDay?: Array<UsageTotals & { date: string }>; codex?: CodexUsageView }>;
+  keys: Array<{ id: string; note: string; revoked: boolean; usageResetAt?: number | null; totals: UsageTotals; today: UsageTotals; byDay?: Array<UsageTotals & { date: string }>; codex?: CodexUsageView; agy?: AgyUsageView }>;
   byModel: Array<UsageTotals & { model: string; priced: boolean }>;
   unpricedModels: string[];
   codex?: CodexUsageView;
+  agy?: AgyUsageView;
 }
 
 /** 部署端 inspect 的结果（与原 Safe Code 的 ServerInfo 相同） */

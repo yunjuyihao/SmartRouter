@@ -1,8 +1,8 @@
 {
   "name": "@claudefans/client",
-  "productName": "SmartRouter客户端",
-  "version": "1.23.0",
-  "description": "SmartRouter客户端：用签发的 Key 连接服务器，与服务器上的 Claude Code 对话",
+  "productName": "SmartRouter Client",
+  "version": "2.0.0",
+  "description": "SmartRouter Client：用签发的 Key 连接服务器，与服务器上的 Claude Code 对话",
   "author": "云居一号",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -43,7 +43,7 @@
   },
   "build": {
     "appId": "io.github.claudefans.client",
-    "productName": "SmartRouter客户端",
+    "productName": "SmartRouter Client",
     "electronVersion": "39.8.10",
     "npmRebuild": false,
     "directories": {
@@ -66,6 +66,7 @@
       "icon": "resources/icon.ico"
     },
     "nsis": {
+      "artifactName": "SmartRouter-Client-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false

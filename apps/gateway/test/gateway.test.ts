@@ -13,6 +13,8 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { Gateway } from '../src/server.js';
 import { digestOf } from '../src/state.js';
+import { imageDigest } from '../src/historyimages.js';
+import { agyCli, fakeAgy } from './fakeagy.js';
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
@@ -38,6 +40,8 @@ const deletedProjects: string[] = [];
 const runEvents = new Map<string, Frame[]>();
 /** 新建会话时收到的类型（会话 ID → provider） */
 const createdProviders = new Map<string, string>();
+/** 已上传过的那张图（对话记录里出现同样内容时网关给原路径） */
+const UPLOADED_PNG = Buffer.from('uploaded-png');
 const scheduled: Array<{ id: string; sessionId: string; content: string; scheduledFor: string; status: string; options?: unknown }> = [];
 
 function fakeCloudCli(): Promise<Server> {
@@ -60,6 +64,12 @@ function fakeCloudCli(): Promise<Server> {
       return send(200, { [field]: [{ name, path: '/assets/' + Date.now() + '-' + name, size: raw.length, mimeType: 'image/png' }] });
     }
     if (url.pathname === '/api/projects') return send(200, projects.map((p) => ({ ...p, sessions: [] })));
+    const projectSessions = url.pathname.match(/^\/api\/projects\/([\w-]+)\/sessions$/);
+    if (projectSessions && req.method === 'GET') {
+      const path = projects.find((p) => p.projectId === projectSessions[1])?.path;
+      const list = [...sessions].filter(([, p]) => p === path).map(([id]) => ({ id, provider: createdProviders.get(id) ?? 'claude', summary: id, messageCount: 1, lastActivity: '2026-01-01T00:00:00.000Z' }));
+      return send(200, { sessions: list, total: list.length, hasMore: false });
+    }
     if (req.method === 'DELETE' && url.pathname.startsWith('/api/projects/')) {
       const id = decodeURIComponent(url.pathname.slice('/api/projects/'.length));
       deletedProjects.push(`${id}${url.searchParams.get('force') === 'true' ? ':force' : ''}`);
@@ -121,6 +131,15 @@ function fakeCloudCli(): Promise<Server> {
         // 大段工具输出：网关只转发界面会显示的前 4000 字左右
         const big = 'x'.repeat(50_000);
         return send(200, { success: true, data: { messages: [{ kind: 'text', role: 'assistant', content: big }, { kind: 'tool_use', toolName: 'Bash', toolInput: { command: big }, toolResult: { content: big } }, { kind: 'tool_use', toolName: 'ExitPlanMode', toolInput: { plan: big } }], total: 3 } });
+      }
+      if (m[2] && url.searchParams.get('limit') === '9') {
+        // Claude 记录里的图片是整张 Base64
+        const images = [
+          { data: 'data:image/png;base64,' + UPLOADED_PNG.toString('base64') },
+          { data: 'data:image/jpeg;base64,' + Buffer.from('other-jpg').toString('base64') },
+          { data: 'data:image/svg+xml;base64,PHN2Zy8+' },
+        ];
+        return send(200, { success: true, data: { messages: [{ kind: 'text', role: 'user', content: 'look', images }], total: 1 } });
       }
       if (m[2]) return send(200, { success: true, data: { messages: [{ kind: 'text', content: 'hello' }], total: 1 } });
       return send(200, { success: true, data: { sessionId: m[1], project: { path } } });
@@ -268,6 +287,7 @@ beforeAll(async () => {
     stopSteps: [150, 300, 450, 600, 750, 900],
     taskStopSteps: [100, 200, 300],
     assetsDir: '/assets',
+    agy: { launcher: fakeAgy().launcher, cli: agyCli, cancelGraceMs: 300 },
   });
   gateway.state.setLimits({ total: 1, perKey: 1, queue: 3 });
   gateway.state.issue(digestOf(secretA), 'A');
@@ -521,9 +541,9 @@ describe('gateway', () => {
   it('lets the manager choose which kinds of conversation each key may use', async () => {
     const idA = gateway.state.byDigest(digestOf(secretA))!.id;
     const codexSession = (await api(secretA, 'POST', '/v1/sessions', { projectId: projectA, provider: 'codex' })).body.sessionId as string;
-    // 以前签发的 Key 没有这一项：两个都能用
+    // 以前签发的 Key 没有这一项：三家都能用
     expect((gateway.manage({ op: 'keys.list' }) as Array<{ id: string; providers?: string[] }>).find((k) => k.id === idA)!.providers).toBeUndefined();
-    expect((await api(secretA, 'GET', '/v1/me')).body.providers).toEqual(['claude', 'codex']);
+    expect((await api(secretA, 'GET', '/v1/me')).body.providers).toEqual(['claude', 'codex', 'agy']);
     expect(() => gateway.manage({ op: 'keys.update', id: idA, providers: ['cursor'] })).toThrow('对话类型无效');
     expect((gateway.manage({ op: 'keys.update', id: idA, providers: ['codex', 'claude', 'claude'] }) as { providers: string[] }).providers).toEqual(['claude', 'codex']);
 
@@ -1200,6 +1220,33 @@ describe('gateway', () => {
     expect((await get(secretA, png)).status).toBe(404);
   });
 
+  it('replaces Claude history images with paths so a reload does not download them again', async () => {
+    const me = (await (await fetch(base + '/v1/me', { headers: { authorization: 'Bearer ' + secretA } })).json()) as { keyId: string };
+    const png = join(mkdtempSync(join(tmpdir(), 'cfgw-assets-')), 'up.png');
+    writeFileSync(png, UPLOADED_PNG);
+    gateway.uploads.set(png, { keyId: me.keyId, at: Date.now(), name: '截图.png', digest: imageDigest(UPLOADED_PNG.toString('base64')) });
+    const page = (await api(secretA, 'GET', `/v1/sessions/${sessionA}/messages?limit=9`)).body as { messages: Array<{ images: Array<{ data?: string; path?: string; name?: string }> }> };
+    const [own, other, svg] = page.messages[0]!.images;
+    // 自己上传、还在的图：给原路径（客户端刚发时已有预览）
+    expect(own).toEqual({ name: '截图.png', path: png });
+    // 其余的图：网关存一份，只给路径
+    expect(other!.data).toBeUndefined();
+    expect(other!.path).toMatch(/^cf-history\/[0-9a-f]{64}\.jpg$/);
+    // 不认得的格式照旧
+    expect(svg).toEqual({ data: 'data:image/svg+xml;base64,PHN2Zy8+' });
+    const get = (p: string) => fetch(base + '/v1/assets/image?path=' + encodeURIComponent(p), { headers: { authorization: 'Bearer ' + secretA } });
+    const res = await get(other!.path!);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { dataUrl: string }).dataUrl).toBe('data:image/jpeg;base64,' + Buffer.from('other-jpg').toString('base64'));
+    expect((await get('cf-history/../cert.pem')).status).toBe(404);
+    expect((await get('cf-history/' + '0'.repeat(64) + '.png')).status).toBe(404);
+    // 上传的文件清理掉之后，同一张图改由网关存一份
+    unlinkSync(png);
+    const again = (await api(secretA, 'GET', `/v1/sessions/${sessionA}/messages?limit=9`)).body as typeof page;
+    expect(again.messages[0]!.images[0]!.path).toMatch(/^cf-history\/[0-9a-f]{64}\.png$/);
+    expect(again.messages[0]!.images[0]!.name).toBe('图片');
+  });
+
   it('sends Word attachments as the original file only', async () => {
     const res = await fetch(base + '/v1/assets?name=' + encodeURIComponent('报告.docx') + '&type=application/vnd.openxmlformats-officedocument.wordprocessingml.document', { method: 'POST', headers: { authorization: 'Bearer ' + secretA }, body: Buffer.from('PK fake docx') });
     const rec = (await res.json()) as { path: string; name: string };
@@ -1224,5 +1271,75 @@ describe('gateway', () => {
     ws.close();
     const bad = new WebSocket(url, ['smartrouter', 'key.' + 'x'.repeat(43)]);
     expect(await new Promise((r) => bad.once('unexpected-response', (_q, res) => r(res.statusCode)))).toBe(401);
+  });
+
+  it('runs Antigravity conversations in the gateway itself, kept to their key like the others', async () => {
+    const idA = gateway.state.byDigest(digestOf(secretA))!.id;
+    // A 现在只开通了 Claude 与 Codex
+    const denied = await api(secretA, 'POST', '/v1/sessions', { projectId: projectA, provider: 'agy' });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.message).toBe('这把 Key 没有开通 Antigravity，请联系管理员');
+    // 旧客户端（不带 agy=1）看不到这一家
+    expect(((await api(secretA, 'GET', '/v1/providers')).body.providers as Array<{ id: string }>).map((p) => p.id)).toEqual(['claude', 'codex']);
+    gateway.manage({ op: 'keys.update', id: idA, providers: ['claude', 'codex', 'agy'] });
+    try {
+      const listed = (await api(secretA, 'GET', '/v1/providers?agy=1')).body.providers as Array<{ id: string; ready: boolean }>;
+      expect(listed.map((p) => [p.id, p.ready])).toEqual([
+        ['claude', true],
+        ['codex', true],
+        ['agy', true],
+      ]);
+      const created = await api(secretA, 'POST', '/v1/sessions', { projectId: projectA, provider: 'agy' });
+      expect(created.status).toBe(201);
+      const sid = created.body.sessionId as string;
+      expect(sid).toMatch(/^agy-/);
+      expect((await api(secretA, 'GET', '/v1/models?provider=agy')).body.models.OPTIONS[0].value).toBe('gemini-4-neon');
+      // 不经 CloudCLI 也出现在项目的对话列表里
+      const page = (await api(secretA, 'GET', `/v1/projects/${projectA}/sessions?limit=50&offset=0`)).body as { sessions: Array<{ id: string; provider: string }> };
+      expect(page.sessions.find((x) => x.id === sid)?.provider).toBe('agy');
+
+      const a = await client(secretA);
+      await a.next((f) => f.kind === 'cf_hello');
+      a.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sid, content: 'say hello', clientMessageId: 'gem-1', options: { model: 'gemini-4-neon', effort: 'low' } }));
+      await a.next((f) => f.kind === 'cf_dispatched' && f.clientMessageId === 'gem-1');
+      expect((await a.next((f) => f.kind === 'tool_use' && f.sessionId === sid)).toolName).toBe('run_command');
+      await a.next((f) => f.kind === 'complete' && f.sessionId === sid);
+      const history = (await api(secretA, 'GET', `/v1/sessions/${sid}/messages?limit=50&offset=0`)).body as { messages: Array<{ kind: string; role?: string; content?: string }> };
+      expect(history.messages[0]).toMatchObject({ kind: 'text', role: 'user', content: 'say hello' });
+      expect(history.messages.at(-1)).toMatchObject({ kind: 'text', role: 'assistant', content: 'Done.' });
+      expect(((await api(secretA, 'GET', '/v1/usage?days=7')).body.agy as { totals: { requests: number } }).totals.requests).toBe(1);
+      const summary = gateway.manage({ op: 'usage.summary', days: 7 }) as { keys: Array<{ id: string; agy: { totals: { requests: number } } }>; agy: { totals: { requests: number } } };
+      expect(summary.keys.find((k) => k.id === idA)!.agy.totals.requests).toBe(1);
+      expect(summary.agy.totals.requests).toBe(1);
+
+      // 别的 Key 既看不到也发不了
+      expect((await api(secretB, 'GET', `/v1/sessions/${sid}/messages`)).status).toBe(404);
+      const b = await client(secretB);
+      await b.next((f) => f.kind === 'cf_hello');
+      b.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sid, content: 'steal' }));
+      await b.next((f) => f.code === 'SESSION_NOT_OWNED');
+
+      // 停止：一直不结束的一轮，点停止后结束，名额释放，可以接着发
+      a.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sid, content: 'hold on', clientMessageId: 'gem-2' }));
+      await a.next((f) => f.kind === 'stream_delta' && f.sessionId === sid && f.content === 'working');
+      expect(((await api(secretA, 'GET', '/v1/running')).body.running as Array<{ sessionId: string }>).map((r) => r.sessionId)).toContain(sid);
+      a.ws.send(JSON.stringify({ type: 'chat.abort', sessionId: sid }));
+      expect((await a.next((f) => f.kind === 'complete' && f.sessionId === sid && f.aborted === true)).aborted).toBe(true);
+      a.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sid, content: 'plain', clientMessageId: 'gem-3' }));
+      await a.next((f) => f.kind === 'cf_dispatched' && f.clientMessageId === 'gem-3');
+      await a.next((f) => f.kind === 'text' && f.sessionId === sid && f.content === 'ok');
+      // 定时消息暂不支持
+      expect((await api(secretA, 'POST', `/v1/sessions/${sid}/scheduled`, { content: 'x', scheduledFor: new Date(Date.now() + 3_600_000).toISOString() })).status).toBe(400);
+      // 改名与删除
+      await api(secretA, 'PUT', `/v1/sessions/${sid}`, { summary: '双子座' });
+      const renamed = (await api(secretA, 'GET', `/v1/projects/${projectA}/sessions?limit=50&offset=0`)).body.sessions as Array<{ id: string; summary: string }>;
+      expect(renamed.find((x) => x.id === sid)?.summary).toBe('双子座');
+      await api(secretA, 'DELETE', `/v1/sessions/${sid}`);
+      expect(((await api(secretA, 'GET', `/v1/projects/${projectA}/sessions?limit=50&offset=0`)).body.sessions as Array<{ id: string }>).some((x) => x.id === sid)).toBe(false);
+      a.ws.close();
+      b.ws.close();
+    } finally {
+      gateway.manage({ op: 'keys.update', id: idA, providers: ['claude', 'codex'] });
+    }
   });
 });

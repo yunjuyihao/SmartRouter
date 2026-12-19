@@ -7,6 +7,7 @@ import type { Interjections } from './interject.js';
 import type { StopGuard } from './stopguard.js';
 import type { TunnelPeer, Tunnels } from './tunnel.js';
 import type { Ownership } from './ownership.js';
+import type { AgyRuntime } from './agy.js';
 import { providerDenied, type GatewayState, type KeyRecord } from './state.js';
 
 type Frame = Record<string, unknown>;
@@ -38,6 +39,8 @@ export interface ChatContext {
   quota?(): unknown;
   /** 停止单个后台任务后的复查时间（毫秒），测试时缩短 */
   taskStopSteps?: number[];
+  /** Antigravity 对话（网关直接驱动 agy，不经 CloudCLI） */
+  agy?: AgyRuntime;
 }
 
 /** 每把 Key 最近的消息 ID，用于去重：客户端没收到确认而重发时不会重复执行。 */
@@ -120,7 +123,10 @@ export class ChatHub {
     const canceled = this.ctx.admission.cancelQueuedOf(keyId);
     const running = this.ctx.admission.activeOf(keyId);
     this.ctx.interjections.dropForKey(keyId);
-    for (const sessionId of running) this.ctx.stopGuard.stop(sessionId, keyId, reason);
+    for (const sessionId of running) {
+      if (this.ctx.agy?.has(sessionId)) this.ctx.agy.cancel(sessionId);
+      else this.ctx.stopGuard.stop(sessionId, keyId, reason);
+    }
     // 这一轮已结束、只剩后台任务（后台命令、子代理、工作流）的对话也要停：不等结果，不耽误回复客户端
     void this.stopBackgroundOf(keyId, new Set(running), reason);
     return canceled.length + running.length;
@@ -162,6 +168,14 @@ export class ChatHub {
    */
   async stopAndWait(sessionId: string, keyId: string, timeoutMs = 40_000): Promise<boolean> {
     this.ctx.admission.cancelQueued(sessionId);
+    const agy = this.ctx.agy;
+    if (agy?.has(sessionId)) {
+      // Antigravity：停止这一轮，等它结束（agy 没回应时宽限期一到也按已停止处理）
+      if (!agy.cancel(sessionId)) return true;
+      const end = Date.now() + timeoutMs;
+      while (agy.isRunning(sessionId) && Date.now() < end) await new Promise((r) => setTimeout(r, 200));
+      return !agy.isRunning(sessionId);
+    }
     const entryOf = async () => {
       const data = await this.ctx.cloud.data<{ sessions?: Array<{ sessionId: string; background?: boolean; canInterrupt?: boolean; tasks?: Array<{ taskId?: unknown }> }> }>('GET', '/api/providers/sessions/running');
       return (data?.sessions ?? []).find((x) => x.sessionId === sessionId);
@@ -310,6 +324,16 @@ export class ChatHub {
     if (frame.kind === 'protocol_error' && (frame.code === 'SESSION_NOT_FOUND' || frame.code === 'UNSUPPORTED_PROVIDER')) {
       this.ctx.admission.release(sessionId);
     }
+  }
+
+  /**
+   * Antigravity 对话的事件（网关自己产生，不经 CloudCLI）：照常走名额释放等处理，
+   * 发给这把 Key 打开了这个对话的设备；列表变化（session_upserted）发给这把 Key 的全部设备。
+   */
+  agyFrame(sessionId: string, keyId: string, frame: Frame) {
+    this.observe(frame);
+    const all = frame.kind === 'session_upserted';
+    for (const b of this.bridges) if (b.key.id === keyId && b.clientOpen() && (all || b.watches(sessionId))) b.notify(frame);
   }
 
   /** 派发连接：断开后下次需要时重建。 */
@@ -533,7 +557,12 @@ class Bridge implements TunnelPeer {
       const permitted: Frame[] = [];
       for (const target of sessions) if (await this.owns(target?.sessionId)) permitted.push(target);
       for (const target of permitted) this.subscribed.add(target.sessionId as string);
-      return this.forward({ type, sessions: permitted });
+      // Antigravity 对话由网关自己答复：是否在运行，以及 lastSeq 之后的事件
+      const agy = ctx.agy;
+      const local = agy ? permitted.filter((t) => agy.has(t.sessionId as string)) : [];
+      for (const t of local) for (const f of agy!.subscribe(t.sessionId as string, Number(t.lastSeq ?? 0) || 0)) this.send(f);
+      if (local.length && local.length === permitted.length) return;
+      return this.forward({ type, sessions: local.length ? permitted.filter((t) => !local.includes(t)) : permitted });
     }
 
     if (type === 'chat.permission-response') {
@@ -550,6 +579,10 @@ class Bridge implements TunnelPeer {
     if (type === 'chat.abort') {
       // 还在排队的消息直接取消，不必打扰 CloudCLI。
       if (ctx.admission.cancelQueued(sessionId)) return this.send({ kind: 'cf_canceled', sessionId });
+      if (ctx.agy?.has(sessionId)) {
+        ctx.agy.cancel(sessionId);
+        return;
+      }
       this.forward(frame);
       // 停止兜底：复查 CloudCLI 是否真的停了，没停就重发、停后台任务，最后结束这个会话的进程
       ctx.stopGuard.stop(sessionId, this.key.id, '用户点击停止', true);
@@ -595,10 +628,17 @@ class Bridge implements TunnelPeer {
       if (!(ctx.busy ? ctx.busy(sessionId) : ctx.admission.isActive(sessionId))) {
         return this.send({ kind: 'cf_interject_fallback', sessionId, clientMessageIds: [clientMessageId], content, options: this.hub.lastOptions.get(sessionId) ?? null });
       }
+      // Antigravity：这一轮进行中直接再发一条，agy 在当前步骤之后看到它并接着做
+      if (ctx.agy?.has(sessionId)) {
+        if (ctx.agy.steer(sessionId, content, clientMessageId)) return this.hub.notifyAll(this.key.id, { kind: 'cf_interject_delivered', sessionId, clientMessageIds: [clientMessageId] });
+        return this.send({ kind: 'cf_interject_fallback', sessionId, clientMessageIds: [clientMessageId], content, options: this.hub.lastOptions.get(sessionId) ?? null });
+      }
       await ctx.interjections.submit(this.key.id, sessionId, content, clientMessageId);
       return;
     }
     if (type === 'chat.stop-task') {
+      // Antigravity 没有"这一轮结束后仍在运行的后台任务"
+      if (ctx.agy?.has(sessionId)) return this.send({ kind: 'protocol_error', code: 'NO_SUCH_TASK', sessionId, taskId: frame.taskId });
       this.forward(frame);
       if (typeof frame.taskId === 'string' && frame.taskId) this.hub.guardTaskStop(sessionId, frame.taskId, this.key.id);
       return;
@@ -616,6 +656,7 @@ class Bridge implements TunnelPeer {
     if (!folder && !this.mobile) return this.reject({ ...frame, clientMessageId }, 'FOLDER_REQUIRED', '请先为这个项目选择本机文件夹');
     const host = ctx.state.byId(this.key.id).host;
     let content = typeof frame.content === 'string' ? frame.content : '';
+    const original = content;
     let signature: string | undefined;
     // 斜杠命令（/compact、/review 等）：命令后面的文字会被当成它的参数，不能附加说明
     const slashCommand = content.trimStart().startsWith('/');
@@ -663,6 +704,22 @@ class Bridge implements TunnelPeer {
         if (signature) ctx.state.setContext(sessionId, signature);
         // 新的一轮开始：之前针对这个会话的停止复查作废
         ctx.stopGuard.cancel(sessionId);
+        if (provider === 'agy' && ctx.agy) {
+          // Antigravity：网关直接交给 agy，事件由 agyFrame 推给这把 Key 打开了这个对话的设备
+          const target = this.clientOpen() ? this : (this.hub.liveBridge(keyId) ?? this);
+          target.send({ kind: 'cf_dispatched', sessionId, clientMessageId });
+          const files = (list: unknown) => (Array.isArray(list) ? (list as Frame[]).map((d) => ({ path: String(d.path), name: typeof d.name === 'string' ? d.name : undefined })) : []);
+          const started = ctx.agy.send(sessionId, keyId, {
+            text: content,
+            display: original,
+            images: files(options.images),
+            files: [...files(options.files), ...files(options.attachments)],
+            model: typeof options.model === 'string' ? options.model : undefined,
+            effort: typeof options.effort === 'string' ? options.effort : undefined,
+          });
+          if (!started) target.send({ kind: 'protocol_error', code: 'RUN_IN_PROGRESS', error: '这个对话还在运行', sessionId, clientMessageId });
+          return;
+        }
         // 优先用发起者自己的连接，这样流式事件直接送达；发起者已掉线则改用同 Key 的其他连接或网关自有连接。
         const target = this.clientOpen() && this.upstream?.readyState !== WebSocket.CLOSED ? this : this.hub.liveBridge(keyId);
         this.hub.runDispatched(sessionId, keyId);

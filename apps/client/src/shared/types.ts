@@ -37,8 +37,9 @@ export interface SessionSummary {
   provider?: string;
 }
 
-/** 对话的类型：Claude Code 或 Codex（网关 0.24.0 起） */
-export type Provider = 'claude' | 'codex';
+/** 对话的类型：Claude Code、Codex（网关 0.24.0 起）或 Antigravity（网关 0.35.0 起） */
+export type Provider = 'claude' | 'codex' | 'agy';
+
 
 export interface ProviderOption {
   id: Provider;
@@ -101,7 +102,9 @@ export interface UsageSummary {
   byDay: Array<UsageTotals & { date: string }>;
   unpricedModels: string[];
   /** Codex 的用量（网关 0.24.0 起）：ChatGPT 订阅不按 token 计费，费用恒为 0。顶层各字段只含 Claude */
-  codex?: Omit<UsageSummary, 'codex'>;
+  codex?: Omit<UsageSummary, 'codex' | 'agy'>;
+  /** Antigravity 的用量（网关 0.35.0 起）：经 agy 用的 Claude 模型按 Claude 价格折算，Gemini 暂不计价 */
+  agy?: Omit<UsageSummary, 'codex' | 'agy'>;
 }
 
 export interface Attachment {
@@ -124,6 +127,25 @@ export interface QuotaView {
   stale?: boolean;
   /** 服务器上 Codex 的额度（网关 0.25.0 起；服务器上没有 Codex 时缺省） */
   codex?: CodexQuotaView;
+  /** 服务器上 Antigravity 的额度（网关 0.35.0 起）：按模型分组，各有 5 小时与每周两个窗口 */
+  agy?: AgyQuotaView;
+}
+
+export interface AgyQuotaGroup {
+  /** 例如 Gemini、Claude and GPT */
+  name: string;
+  fiveHourUsed?: number;
+  fiveHourResetsAt?: number;
+  weeklyUsed?: number;
+  weeklyResetsAt?: number;
+}
+
+export interface AgyQuotaView {
+  state: 'available' | 'unavailable';
+  groups?: AgyQuotaGroup[];
+  reason?: string;
+  at: number;
+  stale?: boolean;
 }
 
 /** Codex 额度：主窗口通常 5 小时，次窗口通常 1 周，以窗口长度为准 */
@@ -247,7 +269,7 @@ export interface ClientApi {
     pickImages?(onUpload?: (count: number) => void): Promise<Array<Attachment & { preview?: string }>>;
     pickFolder(): Promise<string | null>;
     sessions(projectId: string, offset?: number): Promise<{ sessions: SessionSummary[]; hasMore?: boolean; total?: number }>;
-    /** provider：Claude Code（默认）或 Codex，新建后不能再改 */
+    /** provider：Claude Code（默认）、Codex 或 Antigravity，新建后不能再改 */
     createSession(projectId: string, provider?: Provider): Promise<{ sessionId: string }>;
     /** 新建对话时可选的类型（旧网关只有 Claude） */
     providers(): Promise<ProviderOption[]>;

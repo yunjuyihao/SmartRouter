@@ -1,7 +1,7 @@
 {
   "name": "claudefans-workspace",
   "private": true,
-  "version": "1.23.0",
+  "version": "2.0.0",
   "description": "SmartRouter：在 VPS 上一键部署 Claude 环境，经 CloudCLI 转接、由网关管控，电脑与手机双端协同的远程 AI 工作软件",
   "license": "AGPL-3.0-only",
   "scripts": {

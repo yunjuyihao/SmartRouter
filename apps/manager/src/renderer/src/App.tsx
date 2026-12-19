@@ -35,7 +35,7 @@ export function App() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden' }}>
       {/* 一体式标题栏：可拖动窗口；右侧留给系统的最小化/最大化/关闭按钮 */}
-      <div className="titlebar">SmartRouter管理端</div>
+      <div className="titlebar">SmartRouter Manager</div>
       <header className="app-header">
         <h1>SmartRouter</h1>
         <Space wrap>

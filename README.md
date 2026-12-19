@@ -21,9 +21,9 @@ Claude Code（以及可选的 Codex）跑在你自己的海外 VPS 上，你在 
 
 | 组件 | 位置 | 作用 |
 | --- | --- | --- |
-| **SmartRouter管理端** | `apps/manager`（Windows） | 添加并编号多台服务器；一键部署 Claude 环境；查看延迟、丢包、IP 纯净度、CPU、内存、网关运行/排队数、Claude 5 小时与本周额度（含重置时间）；维护（工作账户、远程桌面、打开 CloudCLI、出入口 IP）；在"全体网关管理"里安装网关、签发 Key、设置并发与排队、查看用量。签发过的 Key 加密保存在本机，随时可再复制。 |
+| **SmartRouter Manager**（管理端） | `apps/manager`（Windows） | 添加并编号多台服务器；一键部署 Claude 环境；查看延迟、丢包、IP 纯净度、CPU、内存、网关运行/排队数、Claude 5 小时与本周额度（含重置时间）；维护（工作账户、远程桌面、打开 CloudCLI、出入口 IP）；在"全体网关管理"里安装网关、签发 Key、设置并发与排队、查看用量。签发过的 Key 加密保存在本机，随时可再复制。 |
 | **网关** | `apps/gateway`（每台 VPS） | 介于客户端和 CloudCLI 之间：Key 鉴权，按 Key 隔离项目与会话，每把 Key 可单独开通 Claude / Codex，两者的并发与排队分开算，断线补发，插话，停止兜底，定时消息，附件管理，用量与额度。 |
-| **SmartRouter客户端** | `apps/client`（Windows） | 像 Claude Desktop 一样对话。每个项目绑定本机一个文件夹，服务器上的 Claude 通过"本机远程控制"在这个文件夹里干活。 |
+| **SmartRouter Client**（电脑客户端） | `apps/client`（Windows） | 像 Claude Desktop 一样对话。每个项目绑定本机一个文件夹，服务器上的 Claude 通过"本机远程控制"在这个文件夹里干活。 |
 | **SmartRouter 安卓版** | `apps/mobile`（Android 8+） | 手机上对话：界面与电脑客户端相同，不需要绑定文件夹；可发文件、从相册选图、拍照。 |
 | **iPhone 网页版** | `apps/mobile/webapp`（由网关提供） | 同一套界面的网页版：Safari 打开网关地址、添加到主屏幕后像 App 一样使用。不用装证书，也不需要苹果开发者账号。 |
 
@@ -35,15 +35,15 @@ Claude Code（以及可选的 Codex）跑在你自己的海外 VPS 上，你在 
 
 安装包在本仓库的 Releases 页面下载。安装包没有代码签名证书，Windows 会提示"未知发布者"，点"更多信息 → 仍要运行"即可；下载后可以用 Release 里给出的 SHA-256 核对。
 
-1. **部署服务器**：安装 SmartRouter管理端 → 添加服务器 → 打开"部署模块"，依次完成：
+1. **部署服务器**：安装 SmartRouter Manager（管理端）→ 添加服务器 → 打开"部署模块"，依次完成：
    更新系统并设置工作用户 → 本土化设置 → 虚拟桌面 → Chrome → 中文输入法 → Claude Code → CloudCLI →（可选）Codex。
 2. **登录 Claude**（只需一次，由你本人完成）：
    1. 让 VPS 上的 Claude Code 登录：在维护模块打开远程桌面，开一个终端运行 `claude`，输入 `/login`，按提示用 Claude 订阅账户登录。
    2. 在维护模块打开"CloudCLI 网页界面"，进入设置里的 Claude 登录，点它给出的登录链接，到 Anthropic 官网登录并授权，把页面上的授权码粘贴回去。完成后 CloudCLI 显示已连接。
    3. 用 Codex 的话：在服务器终端运行 `codex login --device-auth` 登录 ChatGPT 账户，再在维护模块运行"检查并更新 GPT 模型"。
 3. **安装网关、签发 Key**：先在服务商控制台的安全组（防火墙）里放行 TCP 80 和 443，再在"全体网关管理"里为这台服务器安装网关（网关会自动向 Let's Encrypt 免费申请证书），然后签发 Key（每把 Key 有自己独立的项目和对话，可以分别开通 Claude、Codex）。
-4. **电脑**：安装 SmartRouter客户端，点左下角"Key"粘贴，第一次连接时按提示安装本机远程控制（会弹一次管理员确认）。新建项目、选一个本机文件夹，就可以开始对话。
-5. **安卓手机**：安装 `SmartRouter-x.y.z.apk`，粘贴同一把 Key 即可。
+4. **电脑**：安装 SmartRouter Client（电脑客户端），点左下角"Key"粘贴，第一次连接时按提示安装本机远程控制（会弹一次管理员确认）。新建项目、选一个本机文件夹，就可以开始对话。
+5. **安卓手机**：安装 `SmartRouter-Android-x.y.z.apk`，粘贴同一把 Key 即可。
 6. **iPhone**：用 Safari 打开网关地址（Key 里的地址，例如 `https://203.0.113.10`，签发 Key 时管理端会显示），添加到主屏幕，从主屏幕打开后粘贴 Key。详见 [docs/IPHONE.md](docs/IPHONE.md)。
 
 > 一把 Key 同一时间只能连一台电脑（再连会把前一台挤下线），手机不受这个限制。电脑开着时，手机在绑定了文件夹的项目里发的消息，同样可以让 Claude 去操作那台电脑。

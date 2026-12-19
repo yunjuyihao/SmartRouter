@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process';
 import { CodexRpcError, withCodexAppServer } from './codex-rpc.js';
 import { CLAUDE_USAGE_PY } from './embedded.js';
+import type { AgyQuotaView } from './agy.js';
+
+export type { AgyQuotaView };
 
 /** 服务器上 Codex（ChatGPT 订阅）的额度：主窗口通常是 5 小时，次窗口通常是 1 周，窗口长度以 Codex 返回的为准。 */
 export interface CodexQuotaView {
@@ -35,6 +38,8 @@ export interface QuotaView {
   stale?: boolean;
   /** Codex 的额度；服务器上没有 Codex 时缺省（0.25.0 起） */
   codex?: CodexQuotaView;
+  /** Antigravity 的额度；服务器上没有 agy 时缺省（0.35.0 起） */
+  agy?: AgyQuotaView;
 }
 
 /**
@@ -53,6 +58,8 @@ export interface QuotaProbeOptions {
   runner?: () => Promise<QuotaView>;
   /** 查询 Codex 额度；不提供或返回 undefined 表示服务器上没有 Codex */
   codex?: () => Promise<CodexQuotaView | undefined>;
+  /** 查询 Antigravity 额度；不提供或返回 undefined 表示服务器上没有 agy */
+  agy?: () => Promise<AgyQuotaView | undefined>;
   /** 固定的查询目录；路径过长时不用（终端一行显示不下，脚本认不出信任提示） */
   workdir?: string;
   /** 每次查询结束后调用（清理 CloudCLI 里留下的项目），失败不影响结果 */
@@ -77,17 +84,23 @@ export class QuotaProbe {
     if (this.cache && Date.now() - this.checkedAt < 20_000) return Promise.resolve(this.cache);
     if (!this.pending) {
       const codex = this.opts.codex ? this.opts.codex().catch((): CodexQuotaView => ({ state: 'unavailable', reason: 'Codex 额度查询失败', at: Date.now() })) : Promise.resolve(undefined);
-      this.pending = Promise.all([(this.opts.runner ?? (() => this.run()))(), codex])
-        .then(([claude, c]) => {
+      const agy = this.opts.agy ? this.opts.agy().catch((): AgyQuotaView => ({ state: 'unavailable', reason: 'Antigravity 额度查询失败', at: Date.now() })) : Promise.resolve(undefined);
+      this.pending = Promise.all([(this.opts.runner ?? (() => this.run()))(), codex, agy])
+        .then(([claude, c, g]) => {
           this.checkedAt = Date.now();
           let v: QuotaView = { ...claude };
           delete v.codex;
+          delete v.agy;
           // 查询失败：保留上一次成功的数值，但采样时间不变并标记为过期
           if (v.state !== 'available' && this.cache?.state === 'available') v = { ...this.cache, reason: v.reason, stale: true };
           const lastCodex = this.cache?.codex;
           if (c && c.state !== 'available' && lastCodex?.state === 'available') c = { ...lastCodex, reason: c.reason, stale: true };
           if (c) v.codex = c;
           else delete v.codex;
+          const lastAgy = this.cache?.agy;
+          if (g && g.state !== 'available' && lastAgy?.state === 'available') g = { ...lastAgy, reason: g.reason, stale: true };
+          if (g) v.agy = g;
+          else delete v.agy;
           this.cache = v;
           try {
             this.opts.onUpdate?.(v);

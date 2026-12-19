@@ -24,6 +24,8 @@ export function ServerPanel({ server }: { server: ServerView }) {
   const memPct = r ? Math.round((100 * r.memoryUsedBytes) / r.memoryTotalBytes) : undefined;
   const diskPct = r && r.diskTotalBytes > 0 ? Math.round((100 * r.diskUsedBytes) / r.diskTotalBytes) : undefined;
   const cq = s.codexQuota.value;
+  // Antigravity 按模型分组（Gemini、Claude and GPT）；服务器上没有 agy 时没有这几项
+  const ag = s.agyQuota?.value?.groups ?? [];
   const loss = s.network.lossPercent;
 
   return (
@@ -79,7 +81,18 @@ export function ServerPanel({ server }: { server: ServerView }) {
         <Metric label={`Codex ${windowLabel(cq?.secondaryWindowMins, '本周')}`} tip={codexTip(s, cq?.secondaryResetsAt)}>
           <QuotaMini used={cq?.secondaryUsed} resetsAt={cq?.secondaryResetsAt} sampledAt={s.codexQuota.at} />
         </Metric>
-        <Tooltip title="刷新 Claude 和 Codex 额度">
+        {ag.flatMap((g) => {
+          const name = g.name.replace(/ and /g, '/');
+          return [
+            <Metric key={`${g.name}-5h`} label={`AG ${name} 5 小时`} tip={agyTip(s, g.name, g.fiveHourResetsAt)}>
+              <QuotaMini used={g.fiveHourUsed} resetsAt={g.fiveHourResetsAt} sampledAt={s.agyQuota.at} />
+            </Metric>,
+            <Metric key={`${g.name}-week`} label={`AG ${name} 本周`} tip={agyTip(s, g.name, g.weeklyResetsAt)}>
+              <QuotaMini used={g.weeklyUsed} resetsAt={g.weeklyResetsAt} sampledAt={s.agyQuota.at} />
+            </Metric>,
+          ];
+        })}
+        <Tooltip title={ag.length ? '刷新 Claude、Codex 和 Antigravity 额度' : '刷新 Claude 和 Codex 额度'}>
           <Button size="small" type="text" icon={<ReloadOutlined spin={s.quota.loading} />} disabled={offline} onClick={() => run(() => api.refresh(s.id, 'quota'))} />
         </Tooltip>
       </div>
@@ -162,15 +175,27 @@ function codexTip(s: ServerView, resetsAt?: number) {
   );
 }
 
+function agyTip(s: ServerView, group: string, resetsAt?: number) {
+  const g = s.agyQuota;
+  return (
+    <>
+      <div>Antigravity（{group} 模型）剩余额度 · 更新于 {ago(g.at)}</div>
+      {resetsAt ? <div>{new Date(resetsAt).toLocaleString()} · {untilText(resetsAt)}</div> : null}
+      {g.error ? <div>{g.error}</div> : null}
+    </>
+  );
+}
+
 function GatewayLoad({ g }: { g: ServerView['gateway'] }) {
   const v = g.value;
   if (!v) return <>—</>;
   if (!v.installed) return <span className="metric-sub">未安装</span>;
   if (v.error || v.active === undefined) return <span className="bad">无响应</span>;
-  // 网关 0.28.0 起 Claude、Codex 分开算并发：任意一类满了就提示；更早的网关只有合算的总数
+  // 网关 0.28.0 起 Claude、Codex 分开算并发（0.35.0 起还有 Antigravity）：任意一类满了就提示；更早的网关只有合算的总数
   const b = v.byProvider;
   const l = v.limits;
-  const full = l && (b && l.codexTotal !== undefined ? b.claude.active >= l.total || b.codex.active >= l.codexTotal : v.active >= l.total);
+  const agyFull = Boolean(b?.agy && l?.agyTotal !== undefined && b.agy.active >= l.agyTotal);
+  const full = l && (b && l.codexTotal !== undefined ? b.claude.active >= l.total || b.codex.active >= l.codexTotal || agyFull : v.active >= l.total);
   return (
     <>
       <span className={full ? 'warn' : undefined}>运行 {v.active}</span>
@@ -188,10 +213,16 @@ function gatewayTip(g: ServerView['gateway']) {
   return (
     <>
       <div>SmartRouter 网关正在运行与排队的对话 · 更新于 {ago(g.at)}</div>
-      {v.byProvider ? <div>Claude 运行 {v.byProvider.claude.active} · 排队 {v.byProvider.claude.queued}；Codex 运行 {v.byProvider.codex.active} · 排队 {v.byProvider.codex.queued}</div> : null}
+      {v.byProvider ? (
+        <div>
+          Claude 运行 {v.byProvider.claude.active} · 排队 {v.byProvider.claude.queued}；Codex 运行 {v.byProvider.codex.active} · 排队 {v.byProvider.codex.queued}
+          {v.byProvider.agy ? `；Antigravity 运行 ${v.byProvider.agy.active} · 排队 ${v.byProvider.agy.queued}` : ''}
+        </div>
+      ) : null}
       {l && l.codexTotal !== undefined ? (
         <div>
-          Claude 并发 {l.total}（每 Key {l.perKey}）· Codex 并发 {l.codexTotal}（每 Key {l.codexPerKey}）· 排队上限 {l.queue}
+          Claude 并发 {l.total}（每 Key {l.perKey}）· Codex 并发 {l.codexTotal}（每 Key {l.codexPerKey}）
+          {l.agyTotal !== undefined ? ` · Antigravity 并发 ${l.agyTotal}（每 Key ${l.agyPerKey}）` : ''} · 排队上限 {l.queue}
         </div>
       ) : l ? (
         <div>总并发 {l.total} · 每 Key 并发 {l.perKey} · 排队上限 {l.queue}</div>

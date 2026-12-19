@@ -19,13 +19,13 @@ export interface KeyRecord {
   host?: HostRecord;
   /** 已用额度归零的时间：用量统计只算这之后的记录（对话记录本身不删） */
   usageResetAt?: number;
-  /** 能用的对话类型（0.31.0 起由管理端设置）；没有这一项 = 两个都能用（以前签发的 Key） */
+  /** 能用的对话类型（0.31.0 起由管理端设置）；没有这一项 = 全都能用（以前签发的 Key） */
   providers?: Provider[];
 }
 
-export type Provider = 'claude' | 'codex';
-export const PROVIDERS: Provider[] = ['claude', 'codex'];
-const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex' };
+export type Provider = 'claude' | 'codex' | 'agy';
+export const PROVIDERS: Provider[] = ['claude', 'codex', 'agy'];
+const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 
 /** 这把 Key 能用的对话类型。 */
 export function providersOf(key: Pick<KeyRecord, 'providers'>): Provider[] {
@@ -60,6 +60,10 @@ export interface Limits {
   codexTotal: number;
   /** 单个 Key 同时运行的 Codex 对话数 */
   codexPerKey: number;
+  /** 整台服务器同时运行的 Antigravity 对话数（0.35.0 起） */
+  agyTotal: number;
+  /** 单个 Key 同时运行的 Antigravity 对话数 */
+  agyPerKey: number;
   /** 排队上限 */
   queue: number;
 }
@@ -85,7 +89,7 @@ export function validFolder(value: unknown): string {
   return folder;
 }
 
-export const DEFAULT_LIMITS: Limits = { total: 4, perKey: 1, codexTotal: 4, codexPerKey: 1, queue: 12 };
+export const DEFAULT_LIMITS: Limits = { total: 4, perKey: 1, codexTotal: 4, codexPerKey: 1, agyTotal: 4, agyPerKey: 1, queue: 12 };
 
 export function digestOf(secret: string): string {
   return createHash('sha256').update(secret).digest('hex');
@@ -118,9 +122,11 @@ export class GatewayState {
     this.data = existsSync(this.path)
       ? (JSON.parse(readFileSync(this.path, 'utf8')) as StateFile)
       : { version: 1, keys: [], limits: { ...DEFAULT_LIMITS } };
-    // 0.27.0 以前只有一组并发数（Claude、Codex 合算）：升级后 Codex 先沿用同样的数值
+    // 0.27.0 以前只有一组并发数（Claude、Codex 合算）：升级后 Codex 先沿用同样的数值；0.35.0 新增的 Antigravity 也一样
     const stored: Partial<Limits> = this.data.limits ?? {};
-    this.data.limits = { ...DEFAULT_LIMITS, codexTotal: stored.total ?? DEFAULT_LIMITS.codexTotal, codexPerKey: stored.perKey ?? DEFAULT_LIMITS.codexPerKey, ...stored };
+    const total = stored.total ?? DEFAULT_LIMITS.total;
+    const perKey = stored.perKey ?? DEFAULT_LIMITS.perKey;
+    this.data.limits = { ...DEFAULT_LIMITS, codexTotal: total, codexPerKey: perKey, agyTotal: total, agyPerKey: perKey, ...stored };
   }
 
   private save() {
