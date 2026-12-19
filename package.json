@@ -8,6 +8,7 @@
     "dev:manager": "pnpm --filter @claudefans/mobile build:webapp && pnpm --filter @claudefans/gateway build && pnpm --filter @claudefans/manager dev",
     "build:manager": "pnpm --filter @claudefans/mobile build:webapp && pnpm --filter @claudefans/gateway build && pnpm --filter @claudefans/manager build",
     "dist:manager": "pnpm --filter @claudefans/mobile build:webapp && pnpm --filter @claudefans/gateway build && pnpm --filter @claudefans/manager dist",
+    "release": "node scripts/release.mjs",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "dev:client": "pnpm --filter @claudefans/client dev",
