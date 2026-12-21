@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { AgyRuntime, parseModels, parseUsage } from '../src/agy.js';
+import { AGY_AUTO_COMPACT_TOKENS, AgyRuntime, childEnv, parseModels, parseUsage } from '../src/agy.js';
 import { summarize } from '../src/usage.js';
 import { AGY_MODELS, AGY_USAGE, agyCli, fakeAgy, type FakeAgy } from './fakeagy.js';
 
@@ -39,6 +39,11 @@ function setup(opts: { fake?: FakeAgy; stateDir?: string; cancelGraceMs?: number
 const send = (agy: AgyRuntime, sessionId: string, text: string, extra: Record<string, unknown> = {}) => agy.send(sessionId, 'key1', { text, display: text, model: 'gemini-4-neon', effort: 'low', ...extra });
 
 describe('agy output parsing', () => {
+  it('starts agy with auto-compaction at 300k instead of the server default near the 1M window', () => {
+    expect(AGY_AUTO_COMPACT_TOKENS).toBe(300_000);
+    expect(childEnv().AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe('300000');
+  });
+
   it('folds the effort variants of each model into one choice', () => {
     const models = parseModels(AGY_MODELS);
     expect(models.map((m) => m.value)).toEqual(['gemini-4-neon', 'gemini-4-carbon', 'gemini-pro-orchestrator', 'claude-opus-5-5']);
@@ -91,7 +96,7 @@ describe('AgyRuntime', () => {
     ]);
     expect(page.messages[1]!.content).toBe('Thinking hard.');
     expect(page.messages[2]).toMatchObject({ content: 'Hello!', model: 'gemini-4-neon', provider: 'agy' });
-    expect(page.tokenUsage).toEqual({ used: 1500, total: 1048576 });
+    expect(page.tokenUsage).toEqual({ used: 1500, total: 300_000 }); // 按自动压缩阈值显示，不是 1M 窗口
     // 分页与 CloudCLI 一样从最新往前数
     expect((await agy.history(s.id, 2, 0)).messages.map((m) => m.kind)).toEqual(['tool_result', 'text']);
     expect((await agy.history(s.id, 2, 2)).hasMore).toBe(true);
@@ -112,6 +117,49 @@ describe('AgyRuntime', () => {
     send(agy, s2.id, 'plain');
     await next((f) => f.kind === 'complete' && f.seq === 4);
     expect(fake.starts).toBe(1);
+    agy.close();
+  });
+
+  it('shows a manual /compact the way Claude does: compacting, then compacted with the size before', async () => {
+    const { agy, frames, next } = setup();
+    const s = agy.create('/work/p1');
+    send(agy, s.id, 'say hello');
+    await next((f) => f.kind === 'complete');
+    frames.length = 0;
+    expect(send(agy, s.id, ' /compact ')).toBe(true);
+    await next((f) => f.kind === 'complete');
+    const run = frames.filter((f) => f.seq);
+    expect(run.map((f) => [f.kind, f.role ?? null, f.compact?.phase ?? null])).toEqual([
+      ['text', 'user', null],
+      ['text', 'assistant', 'running'],
+      ['text', 'assistant', 'done'],
+      ['complete', null, null],
+    ]);
+    expect(run[2]!.compact).toMatchObject({ trigger: 'manual', preTokens: 1500 });
+    expect(run[2]!.id).toBe(run[1]!.id); // 替换掉"正在压缩"那一行
+    const page = await agy.history(s.id, 50, 0);
+    expect(page.messages.at(-1)).toMatchObject({ kind: 'text', role: 'assistant', compact: { phase: 'done', trigger: 'manual', preTokens: 1500 } });
+    expect(page.messages.filter((m) => (m.compact as Frame | undefined)?.phase === 'running')).toEqual([]);
+    // agy 报的 14758 是总结调用本身的量，不当成压缩后的上下文；下一轮再更新
+    expect(page.tokenUsage).toBeUndefined();
+    // 总结调用照常计费
+    expect(agy.records(['/work/p1']).at(-1)).toMatchObject({ input: 3769, output: 531, cacheRead: 10458 });
+    agy.close();
+  });
+
+  it('notices agy compacting on its own mid-turn and says so', async () => {
+    const { agy, frames, next } = setup();
+    const s = agy.create('/work/p1');
+    send(agy, s.id, 'big');
+    await next((f) => f.kind === 'complete');
+    expect(frames.some((f) => f.compact)).toBe(false);
+    send(agy, s.id, 'shrink');
+    const done = await next((f) => f.compact?.phase === 'done');
+    expect(done.compact).toEqual({ phase: 'done', trigger: 'auto', preTokens: 200_000, postTokens: 12_600 });
+    await next((f) => f.kind === 'complete');
+    const page = await agy.history(s.id, 50, 0);
+    expect(page.messages.filter((m) => m.compact)).toHaveLength(1);
+    expect(page.tokenUsage).toEqual({ used: 12_600, total: 300_000 });
     agy.close();
   });
 

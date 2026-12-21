@@ -119,7 +119,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
   const { message } = AntApp.useApp();
   const codex = provider === 'codex';
   const agy = provider === 'agy';
-  /** 不是 Claude：没有权限模式与 /compact，模型表来自对应的 CLI */
+  /** 不是 Claude：没有权限模式，模型表来自对应的 CLI（/compact 只有 Codex 不支持） */
   const other = provider !== 'claude';
   const [state, dispatch] = useReducer(reducer, undefined, emptyChat);
   const [loading, setLoading] = useState(true);
@@ -681,7 +681,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
               )}
               {!mobile && selects}
               <span style={{ flex: 1 }} />
-              {usage?.total ? <UsageRing used={usage.used ?? 0} limit={usage.total} onCompact={other || busy || !ready || !online ? undefined : compact} note={codex ? 'Codex 会在上下文快满时自动压缩' : undefined} /> : null}
+              {usage?.total ? <UsageRing used={usage.used ?? 0} limit={usage.total} onCompact={codex || busy || !ready || !online ? undefined : compact} note={codex ? 'Codex 会在上下文快满时自动压缩' : agy ? '到 300k 时会自动压缩' : undefined} /> : null}
               {busy ? (
                 <>
                   <IconTip title="插话：把补充信息交给正在进行的工作，不打断它">

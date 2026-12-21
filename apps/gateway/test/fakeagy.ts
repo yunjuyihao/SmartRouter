@@ -5,6 +5,8 @@
  * - 含 deaf：一直不结束，也不理会 session/cancel；
  * - 含 steerable：一直不结束，直到同一会话又来一条 prompt（插话）：前一条立即以 end_turn 结束，由后一条接着做完；
  * - 含 crash：进程直接退出；
+ * - /compact：和真的一样不回文字，只报一次总结调用的用量（used 是这次调用的量，不是压缩后的上下文）；
+ * - 含 big / shrink：上下文占用报 200000 / 12600（后者相当于这一轮里自动压缩了）；
  * - 其他：回复"ok"。
  */
 import type { AcpLauncher } from '../src/agy.js';
@@ -57,6 +59,14 @@ export function fakeAgy(): FakeAgy {
       const waiting = held.get(sessionId)?.filter((p) => p.kind === 'steerable') ?? [];
       for (const p of waiting) out({ id: p.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 1, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 11 } } });
       if (waiting.length) held.set(sessionId, held.get(sessionId)!.filter((p) => p.kind !== 'steerable'));
+      if (text.trim() === '/compact') {
+        update(sessionId, { sessionUpdate: 'usage_update', used: 14758, size: 1048576 });
+        out({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 3769, outputTokens: 531, cachedReadTokens: 10458, cachedWriteTokens: 0, thoughtTokens: 37, totalTokens: 14758 } } });
+        return;
+      }
+      for (const [word, used] of [['big', 200_000], ['shrink', 12_600]] as const) {
+        if (text.includes(word)) update(sessionId, { sessionUpdate: 'usage_update', used, size: 1048576 });
+      }
       if (text.includes('hello')) {
         update(sessionId, { sessionUpdate: 'session_info_update', title: 'Say Hello' });
         update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking ' }, messageId: 'step-1' });

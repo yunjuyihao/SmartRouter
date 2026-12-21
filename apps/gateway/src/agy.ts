@@ -86,7 +86,18 @@ export function findAgy(configured?: string | false): string | undefined {
   });
 }
 
-const childEnv = () => ({ ...process.env, PATH: [join(homedir(), '.local', 'bin'), process.env.PATH ?? ''].filter(Boolean).join(delimiter) });
+/**
+ * 上下文到多少 token 时自动压缩（与 Claude 项目默认的 300k 一致）。agy 的上下文窗是 1M，默认阈值由 Google 服务器按模型下发，
+ * 实测对话涨到 40 多万还不压缩；每次调用模型都要把整段上下文再读一遍，长对话的额度和费用几乎都花在这上面。
+ * agy 1.5.32 起 `agy acp` 认环境变量 AGY_CLI_AUTO_COMPACT_OVERRIDE（2026-12-21 在 1.6.1 上实测：设了阈值的对话超过后上下文从 34K 压到 12.6K）。
+ */
+export const AGY_AUTO_COMPACT_TOKENS = 300_000;
+
+export const childEnv = (): NodeJS.ProcessEnv => ({
+  ...process.env,
+  AGY_CLI_AUTO_COMPACT_OVERRIDE: String(AGY_AUTO_COMPACT_TOKENS),
+  PATH: [join(homedir(), '.local', 'bin'), process.env.PATH ?? ''].filter(Boolean).join(delimiter),
+});
 
 /** 启动真正的 `agy acp`：跳过所有审批（与 Codex、Claude 的"完全放行"一致），不发遥测。 */
 export function spawnAgy(bin: string): AcpLauncher {
@@ -245,6 +256,10 @@ interface Run {
   counter: number;
   forceTimer?: NodeJS.Timeout;
   usageIndex: number;
+  /** 这一轮是手动 /compact：压缩前的上下文占用、开始时间 */
+  compact?: { preTokens?: number; startedAt: number };
+  /** 这一轮已报过错 */
+  failed?: boolean;
 }
 
 export interface AgyOptions {
@@ -497,7 +512,8 @@ export class AgyRuntime {
     const end = Math.max(0, total - offset);
     const start = limit ? Math.max(0, end - limit) : 0;
     const ctx = this.get(sessionId)?.context;
-    return { messages: all.slice(start, end), total, hasMore: start > 0, ...(ctx ? { tokenUsage: { used: ctx.used, total: ctx.total } } : {}) };
+    // 上下文总量按压缩阈值显示（agy 报的是 1M 的整个窗口），和 Claude 对话一样到 100% 就压缩
+    return { messages: all.slice(start, end), total, hasMore: start > 0, ...(ctx ? { tokenUsage: { used: ctx.used, total: Math.min(ctx.total || AGY_AUTO_COMPACT_TOKENS, AGY_AUTO_COMPACT_TOKENS) } } : {}) };
   }
 
   /** 按内容搜索：返回命中的会话与第一处片段。 */
@@ -702,6 +718,7 @@ export class AgyRuntime {
   }
 
   private fail(run: Run, message: string) {
+    run.failed = true;
     this.flush(run);
     const id = `${run.turn}-e${run.counter++}`;
     this.record(run.sessionId, { id, kind: 'error', content: message });
@@ -740,7 +757,18 @@ export class AgyRuntime {
       return;
     }
     if (kind === 'usage_update' && session && typeof u.used === 'number') {
+      // 压缩那一轮报的是总结调用本身的用量，不是压缩后的上下文，不记
+      if (run?.compact) return;
+      const before = session.context?.used ?? 0;
       session.context = { used: u.used, total: typeof u.size === 'number' && u.size > 0 ? u.size : (session.context?.total ?? 0) };
+      // 占用骤降：agy 在这一轮里自动压缩了（它不另发通知）。补一条"已自动压缩"，网关也据此在下一条消息重新附上说明
+      if (run && run.conn === conn && before >= 50_000 && u.used < before / 2) {
+        this.flush(run, true);
+        const id = `${run.turn}-c${run.counter++}`;
+        const compact = { phase: 'done', trigger: 'auto', preTokens: before, postTokens: u.used };
+        this.record(run.sessionId, { id, kind: 'text', role: 'assistant', content: '', compact });
+        this.push(run, { kind: 'text', role: 'assistant', id, content: '', compact });
+      }
       return;
     }
     if (!run || run.conn !== conn) return;
@@ -811,6 +839,11 @@ export class AgyRuntime {
     const userId = `${turn}-u`;
     this.record(sessionId, { id: userId, kind: 'text', role: 'user', content: input.display, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) });
     this.push(run, { kind: 'text', role: 'user', id: userId, content: input.display });
+    // 手动压缩：agy 收到 /compact 只做一次总结、不回任何文字，这里补上"正在压缩 / 已压缩"的提示（与 Claude 的显示一致）
+    if (input.text.trim() === '/compact' && !images.length && !files.length) {
+      run.compact = { preTokens: s.context?.used || undefined, startedAt: Date.now() };
+      this.push(run, { kind: 'text', role: 'assistant', id: `${turn}-c`, content: '', compact: { phase: 'running', trigger: 'manual' } });
+    }
     if (!s.title) {
       s.title = input.display.replace(/\s+/g, ' ').trim().slice(0, 60) || undefined;
     }
@@ -967,6 +1000,19 @@ export class AgyRuntime {
     if (this.runs.get(run.sessionId) !== run) return;
     clearTimeout(run.forceTimer);
     this.flush(run);
+    if (run.compact) {
+      const id = `${run.turn}-c`;
+      if (run.aborted || run.failed) {
+        this.push(run, { kind: 'text', role: 'assistant', id, content: '', compact: { phase: 'failed', trigger: 'manual', error: run.aborted ? '已停止' : undefined } });
+      } else {
+        const compact = { phase: 'done', trigger: 'manual', preTokens: run.compact.preTokens, durationMs: Date.now() - run.compact.startedAt };
+        this.record(run.sessionId, { id, kind: 'text', role: 'assistant', content: '', compact });
+        this.push(run, { kind: 'text', role: 'assistant', id, content: '', compact });
+        // 压缩后的占用 agy 要到下一轮才报，先清掉旧数字
+        const s = this.get(run.sessionId);
+        if (s) s.context = undefined;
+      }
+    }
     this.runs.delete(run.sessionId);
     if (run.acpId && this.byAcp.get(run.acpId) === run) this.byAcp.delete(run.acpId);
     const s = this.get(run.sessionId);
