@@ -62,7 +62,7 @@ describe('agy output parsing', () => {
         { name: 'Claude and GPT', weeklyUsed: 50, weeklyResetsAt: Date.parse('2026-12-25T05:38:50Z'), fiveHourUsed: 0, fiveHourResetsAt: undefined },
       ],
     });
-    expect(parseUsage('Please log in first', 1)).toEqual({ state: 'unavailable', reason: '服务器上的 Antigravity 还没登录', at: 1 });
+    expect(parseUsage('Please log in first', 1)).toEqual({ state: 'unavailable', reason: '服务器上的 Antigravity 没有登录（或已退出登录）', signedOut: true, at: 1 });
   });
 });
 

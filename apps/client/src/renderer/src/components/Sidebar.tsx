@@ -1,7 +1,8 @@
 import { BarChartOutlined, ClaudeFilled, ClockCircleOutlined, DesktopOutlined, EditOutlined, FolderOpenOutlined, GeminiFilled, KeyOutlined, LoadingOutlined, MenuFoldOutlined, MoonOutlined, MoreOutlined, OpenAIOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SettingOutlined, SunOutlined } from '@ant-design/icons';
-import { Alert, App as AntApp, Button, Dropdown, Input, Modal, Segmented, Space, Tooltip, Typography, type MenuProps } from 'antd';
+import { Alert, App as AntApp, Button, Dropdown, Input, Modal, Segmented, Select, Space, Tooltip, Typography, type MenuProps } from 'antd';
 import { IconTip } from './IconTip';
-import { useEffect, useState } from 'react';
+import { useKeyList, useSwitchKey } from './KeyManager';
+import { useEffect, useRef, useState } from 'react';
 import type { ConnState, Project, Provider, ProviderOption, QuotaView, RunningSession, SearchResult, SessionSummary, UsageTotals } from '@shared/types';
 import { tokens, yuan } from './UsagePanel';
 import { useTheme } from '../theme';
@@ -112,6 +113,9 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
   // 项目列表刷新后，已加载的较早对话随之清空重新计算
   useEffect(() => setOlder({}), [projects]);
 
+  // 电脑客户端：名称搜索旁边是 Key 快速切换（手机只有一把 Key，仍是内容搜索）
+  const keyList = useKeyList(conn);
+  const switchKey = useSwitchKey(conn);
   // 搜索（照搬 smarttree）：名称在本地过滤；内容交给服务器上 CloudCLI 的全文搜索，停止输入 250ms 后查询
   const [search, setSearch] = useState('');
   const [contentSearch, setContentSearch] = useState('');
@@ -174,9 +178,9 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
   // 正在工作的项目（有对话在运行，或这一轮结束后还有后台任务）：项目名后面转圈。
   // 旧网关不报项目 ID 时，按已加载的对话列表找所在项目
   const running = useRunning(online);
-  const working = new Set(
-    running.map((r) => r.projectId ?? projects.find((p) => [...(p.sessions ?? []), ...(older[p.projectId]?.sessions ?? [])].some((x) => x.id === r.sessionId))?.projectId).filter((id): id is string => Boolean(id)),
-  );
+  // 正在干活的对话：对话名旁边转圈；干完变绿点，打开看过后消失
+  const working = new Set(running.map((r) => r.sessionId));
+  const finished = useFinished(running, online, conn.keyId, active?.sessionId);
   const c = CONN[conn.status];
   const host = conn.host ?? { state: 'offline' as const };
   const h = HOST[host.state] ?? HOST.offline!;
@@ -309,7 +313,26 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
       </div>
       <div className="sidebar-searches">
         <Input className="project-search" placeholder="搜索名称" aria-label="搜索对话名称" allowClear value={search} onChange={(e) => setSearch(e.target.value)} />
-        <Input className="project-search" placeholder="搜索内容" aria-label="搜索对话内容" allowClear value={contentSearch} disabled={!online} onChange={(e) => setContentSearch(e.target.value)} />
+        {cf.keys.list ? (
+          <div className="key-switch">
+            <Select
+              variant="borderless"
+              size="small"
+              aria-label="切换 Key"
+              placeholder="切换 Key"
+              value={keyList.current ?? undefined}
+              options={keyList.keys.map((k) => ({ value: k.id, label: k.name }))}
+              notFoundContent="点左下角的“Key”添加"
+              popupMatchSelectWidth={false}
+              onChange={(id: string) => {
+                const k = keyList.keys.find((x) => x.id === id);
+                if (k && id !== keyList.current) void switchKey(k);
+              }}
+            />
+          </div>
+        ) : (
+          <Input className="project-search" placeholder="搜索内容" aria-label="搜索对话内容" allowClear value={contentSearch} disabled={!online} onChange={(e) => setContentSearch(e.target.value)} />
+        )}
       </div>
       {contentOn && (
         <span role="status" className="search-status">
@@ -329,7 +352,6 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
               <div className="row project-row" onClick={() => setCollapsed((c2) => ({ ...c2, [p.projectId]: open }))}>
                 <RightOutlined className={`chevron${open ? ' open' : ''}`} />
                 <span className="row-text" title={p.localFolder ?? '未绑定本机文件夹'}>{p.displayName}</span>
-                {working.has(p.projectId) && <LoadingOutlined className="project-working" aria-label="正在工作" />}
                 <span className="row-actions" onClick={stop}>
                   {choose ? (
                     <Dropdown menu={{ items: providerItems(p.projectId) }} trigger={['click']} disabled={!online}>
@@ -350,6 +372,11 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
                         {sessionTitle(s)}
                         {s.snippet && <span className="row-snippet">{s.snippet}</span>}
                       </span>
+                      {working.has(s.id) ? (
+                        <LoadingOutlined className="session-working" aria-label="正在工作" />
+                      ) : finished.has(s.id) ? (
+                        <IconTip title="已完成，还没查看"><span className="session-done" aria-label="已完成" /></IconTip>
+                      ) : null}
                       <span className="row-actions" onClick={stop}>
                         <Dropdown menu={{ items: sessionMenu(p, s) }} trigger={['click']}><button className="icon-btn" style={{ padding: '0 6px', height: 22 }}><MoreOutlined /></button></Dropdown>
                       </span>
@@ -515,6 +542,54 @@ function BackgroundHint() {
       }
     />
   );
+}
+
+/**
+ * 刚干完活、还没打开看过的对话（对话名旁边显示绿点）：在运行列表里消失的对话记为"已完成"，打开后清掉。
+ * 掉线时运行列表会清空，不算完成。按 Key 记在本机，重启客户端后还在。
+ */
+function useFinished(running: RunningSession[], online: boolean, keyId: string | null, activeId: string | undefined): Set<string> {
+  const storeKey = keyId ? `claudefans.finished.${keyId}` : '';
+  const read = (): string[] => {
+    try {
+      const v = storeKey ? JSON.parse(localStorage.getItem(storeKey) ?? '[]') : [];
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+  const [done, setDone] = useState<string[]>(read);
+  const prev = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    setDone(read());
+    prev.current = null;
+  }, [storeKey]);
+  const ids = running.map((r) => r.sessionId).sort().join('\n');
+  useEffect(() => {
+    if (!online) {
+      prev.current = null;
+      return;
+    }
+    const now = new Set(ids ? ids.split('\n') : []);
+    const ended = prev.current ? [...prev.current].filter((id) => !now.has(id) && id !== activeId) : [];
+    prev.current = now;
+    // 又开始干活的对话去掉绿点
+    setDone((d) => {
+      const next = [...d.filter((id) => !now.has(id)), ...ended.filter((id) => !d.includes(id))];
+      return next.length === d.length && next.every((id, i) => id === d[i]) ? d : next;
+    });
+  }, [ids, online]);
+  useEffect(() => {
+    if (activeId) setDone((d) => (d.includes(activeId) ? d.filter((id) => id !== activeId) : d));
+  }, [activeId]);
+  useEffect(() => {
+    try {
+      if (storeKey) localStorage.setItem(storeKey, JSON.stringify(done.slice(-200)));
+    } catch {
+      /* 本机存储不可用时只在内存里记 */
+    }
+  }, [done, storeKey]);
+  return new Set(done);
 }
 
 /** 这把 Key 正在运行的对话：每 6 秒问一次网关（窗口在后台时不问）；开始、结束这类事件到来时稍后立即补问一次。 */

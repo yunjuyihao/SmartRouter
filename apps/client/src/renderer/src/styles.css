@@ -122,7 +122,8 @@ body {
 .project-row { font-weight: 600; color: var(--sb-text); }
 .project-row .chevron { font-size: 10px; color: var(--sb-text-3); transition: transform 0.2s ease; }
 .project-row .chevron.open { transform: rotate(90deg); }
-.project-row .project-working { flex: none; font-size: 12px; color: var(--sb-text-3); margin: 0 2px 0 4px; }
+.session-row .session-working { flex: none; font-size: 12px; color: var(--sb-text-3); margin: 0 4px 0 6px; }
+.session-row .session-done { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #6a9f5b; margin: 0 6px 0 8px; }
 .session-row { padding-left: 28px; font-size: 13px; }
 .row.active { background: var(--sb-active); color: var(--sb-text); }
 .sessions { overflow: hidden; animation: expand 0.2s ease; }
@@ -211,6 +212,9 @@ body {
 .tool .tool-desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; }
 .tool pre { margin: 0; padding: 10px 12px; border-top: 1px solid var(--border); max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; background: var(--code); }
 .tool pre.error { color: #d1604a; }
+/* 专注模式：一串工具调用折成一行，点开后逐条显示 */
+.tool-group > .tool-group-body { padding: 2px 10px 6px; border-top: 1px solid var(--border); background: var(--bg, transparent); }
+.tool-group > .tool-group-body > .tool { margin: 6px 0; }
 .badge-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .badge-dot.ok { background: #6a9f5b; }
 .badge-dot.err { background: #d1604a; }
@@ -344,6 +348,7 @@ body {
   opacity: 0.4; transition: opacity 120ms ease;
 }
 .message-navigation button:hover, .message-navigation button:focus-visible { opacity: 0.9; }
+.message-navigation button.on { opacity: 0.9; color: var(--accent); border-color: var(--accent); }
 
 .sidebar-tools { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .sidebar-tools .icon-btn { width: 28px; height: 28px; padding: 0; font-size: 15px; color: var(--sb-text-3); }
@@ -351,6 +356,15 @@ body {
 .sidebar-searches .project-search { position: relative; min-width: 0; height: 29px; padding: 3px 18px; border: 1px solid var(--sb-border); border-radius: 7px; background: var(--panel); }
 .sidebar-searches .project-search .ant-input { background: transparent; padding: 0; font-size: 13px; text-align: center; }
 .sidebar-searches .project-search .ant-input-suffix { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); margin: 0; }
+.sidebar-searches .key-switch { min-width: 0; height: 29px; display: flex; align-items: center; border: 1px solid var(--sb-border); border-radius: 7px; background: var(--panel); }
+.sidebar-searches .key-switch .ant-select { width: 100%; font-size: 13px; }
+.sidebar-searches .key-switch .ant-select-selection-item, .sidebar-searches .key-switch .ant-select-selection-placeholder { text-align: center; font-size: 13px; }
+/* Key 窗口里的列表 */
+.key-list { display: flex; flex-direction: column; gap: 8px; }
+.key-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--border, #e5e1d6); border-radius: 8px; }
+.key-item.current { border-color: #6a9f5b; }
+.key-item .key-info { display: flex; flex-direction: column; min-width: 0; }
+.key-item .key-meta { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-status { display: block; padding: 0 16px 6px; font-size: 11px; color: var(--sb-text-3); }
 .provider-icon { flex: none; font-size: 12px; }
 .provider-icon.claude { color: #d97757; }

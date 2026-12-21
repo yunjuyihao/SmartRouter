@@ -71,6 +71,17 @@ export function App() {
     }
   }, [message]);
 
+  // 换了一把 Key：清掉上一把 Key 的项目列表和打开的对话
+  const [shownKey, setShownKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!conn.keyId || conn.keyId === shownKey) return;
+    if (shownKey) {
+      setProjects([]);
+      setActive(null);
+    }
+    setShownKey(conn.keyId);
+  }, [conn.keyId, shownKey]);
+
   // 连上（含重连）后刷新项目列表
   useEffect(() => {
     if (conn.status === 'connected') void refresh();
@@ -127,7 +138,7 @@ export function App() {
         onScheduled={() => setScheduledOpen(true)}
       />}
       <div className="main">
-        {active && conn.keyId ? (
+        {active && conn.keyId && conn.keyId === shownKey ? (
           <ChatView key={active.sessionId} sessionId={active.sessionId} project={projects.find((p) => p.projectId === active.projectId)} conn={conn} shortcuts={shortcuts} onChanged={() => void refresh()} />
         ) : (
           <div className="empty-hint">

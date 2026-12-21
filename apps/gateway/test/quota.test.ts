@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { AgyQuotaView } from '../src/agy.js';
 import { QuotaProbe, readCodexQuota, type CodexQuotaView, type QuotaView } from '../src/quota.js';
 
 describe('quota probe', () => {
@@ -30,6 +31,45 @@ describe('quota probe', () => {
     expect(failed).toMatchObject({ state: 'available', fiveHourUsed: 22, stale: true, reason: '超时', at: 1 });
     expect(seen.at(-1)).toEqual(failed);
     expect(probe.peek()).toEqual(failed);
+  });
+
+  it('drops the old Claude and Codex numbers once they are signed out instead of showing them as stale', async () => {
+    const claude: QuotaView[] = [
+      { state: 'available', fiveHourUsed: 22, at: 1 },
+      { state: 'unavailable', reason: '请先在 VPS 工作账户的 Claude Code 中登录订阅账户。', signedOut: true, at: 2 },
+    ];
+    const codex: CodexQuotaView[] = [
+      { state: 'available', primaryUsed: 30, at: 1 },
+      { state: 'unavailable', reason: '还没登录', signedOut: true, at: 2 },
+    ];
+    let n = 0;
+    let m = 0;
+    const probe = new QuotaProbe({ runner: async () => claude[n++]!, codex: async () => codex[m++]! });
+    expect((await probe.refresh()).fiveHourUsed).toBe(22);
+    (probe as unknown as { checkedAt: number }).checkedAt = 0;
+    const v = await probe.refresh();
+    expect(v).toMatchObject({ state: 'unavailable', signedOut: true, at: 2 });
+    expect(v.fiveHourUsed).toBeUndefined();
+    expect(v.codex).toEqual({ state: 'unavailable', reason: '还没登录', signedOut: true, at: 2 });
+  });
+
+  it('drops the old Antigravity numbers once agy is signed out instead of showing them as stale', async () => {
+    const agy: AgyQuotaView[] = [
+      { state: 'available', groups: [{ name: 'Gemini', fiveHourUsed: 10, weeklyUsed: 40 }], at: 1 },
+      { state: 'unavailable', reason: '超时', at: 2 },
+      { state: 'unavailable', reason: '没有登录', signedOut: true, at: 3 },
+    ];
+    let n = 0;
+    const probe = new QuotaProbe({ runner: async () => ({ state: 'available', at: 1 }), agy: async () => agy[n++]! });
+    const refresh = async () => {
+      (probe as unknown as { checkedAt: number }).checkedAt = 0;
+      return (await probe.refresh()).agy;
+    };
+    expect((await refresh())?.groups).toHaveLength(1);
+    // 一时查询失败：沿用上次的数值
+    expect(await refresh()).toMatchObject({ state: 'available', stale: true, reason: '超时' });
+    // 退出登录：不再显示旧额度
+    expect(await refresh()).toEqual({ state: 'unavailable', reason: '没有登录', signedOut: true, at: 3 });
   });
 
   it('refreshes Codex together with Claude and keeps the last good Codex numbers on failure', async () => {
@@ -68,8 +108,8 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
     expect(ok).toMatchObject({ state: 'available', primaryUsed: 12, primaryWindowMins: 300, primaryResetsAt: 1800000000_000, secondaryUsed: 3, secondaryWindowMins: 10080, plan: 'pro' });
     expect(ok.secondaryResetsAt).toBeUndefined();
     const authError = `error: { code: -32600, message: 'codex account authentication required to read rate limits' }`;
-    expect((await readCodexQuota(fake(authError, '{ account: null, requiresOpenaiAuth: true }'), dir, true)).reason).toMatch(/还没登录/);
-    expect((await readCodexQuota(fake(authError, "{ account: { type: 'apiKey' } }"), dir, true)).reason).toMatch(/API Key/);
+    expect(await readCodexQuota(fake(authError, '{ account: null, requiresOpenaiAuth: true }'), dir, true)).toMatchObject({ reason: expect.stringMatching(/还没登录/), signedOut: true });
+    expect(await readCodexQuota(fake(authError, "{ account: { type: 'apiKey' } }"), dir, true)).toMatchObject({ reason: expect.stringMatching(/API Key/), signedOut: true });
     // 没有响应：超时后给出原因，不会卡住刷新
     const silent = await readCodexQuota([process.execPath, '-e', 'setInterval(() => {}, 1000)'], dir, true, 500);
     expect(silent).toMatchObject({ state: 'unavailable' });

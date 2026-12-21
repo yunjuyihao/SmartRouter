@@ -14,8 +14,10 @@ const api: ClientApi = {
   platform: 'desktop',
   keys: {
     current: () => invoke('keys:current'),
+    list: () => invoke('keys:list'),
     set: (ticket, name) => invoke('keys:set', ticket, name),
-    remove: () => invoke('keys:remove'),
+    use: (id) => invoke('keys:use', id),
+    remove: (id) => invoke('keys:remove', id),
   },
   conn: {
     connect: () => invoke('conn:connect'),

@@ -1,4 +1,4 @@
-import { ArrowUpOutlined, BulbOutlined, CameraOutlined, CloseOutlined, CompressOutlined, ThunderboltOutlined, FileOutlined, FolderOpenOutlined, LoadingOutlined, PaperClipOutlined, PauseOutlined, PictureOutlined, ToolOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, BulbOutlined, CameraOutlined, CloseOutlined, CompressOutlined, EyeInvisibleOutlined, ThunderboltOutlined, FileOutlined, FolderOpenOutlined, LoadingOutlined, PaperClipOutlined, PauseOutlined, PictureOutlined, ToolOutlined } from '@ant-design/icons';
 import { Alert, App as AntApp, Button, Input, Select, Spin } from 'antd';
 import { memo, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { addUserMessage, applyFrame, emptyChat, fromHistory, keepPending, mergeInterjections, mergeTail, prependOlder, type ChatItem, type ChatState, type UserAttachment } from '@shared/chat';
@@ -122,6 +122,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
   /** 不是 Claude：没有权限模式，模型表来自对应的 CLI（/compact 只有 Codex 不支持） */
   const other = provider !== 'claude';
   const [state, dispatch] = useReducer(reducer, undefined, emptyChat);
+  const [focus, toggleFocus] = useFocusMode();
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState('');
   const [models, setModels] = useState<ModelOption[]>([]);
@@ -545,9 +546,11 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
                     </Button>
                   </div>
                 )}
-                {state.items.slice(from).map((item, i) => (
-                  <Item key={item.id} item={item} index={from + i} />
-                ))}
+                {focus
+                  ? foldProcess(state.items.slice(from), from).map((row) =>
+                      row.kind === 'item' ? <Item key={row.item.id} item={row.item} index={row.index} /> : <ProcessGroup key={`g-${row.items[0]!.item.id}`} items={row.items} />,
+                    )
+                  : state.items.slice(from).map((item, i) => <Item key={item.id} item={item} index={from + i} />)}
               </>
             );
           })()}
@@ -569,7 +572,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
           {conn.status === 'reconnecting' && <Alert className="notice" type="warning" showIcon message="与服务器的连接中断，正在重连。45 秒内连回来，任务照常继续并补上错过的内容；超过 45 秒仍未连上，服务器会停止这把 Key 的任务。" />}
         </div>
       </div>
-      <MessageNavigation scroller={scroller} onBottom={() => (stick.current = true)} />
+      <MessageNavigation scroller={scroller} onBottom={() => (stick.current = true)} focus={focus} onFocus={toggleFocus} />
       </div>
       <div className="composer">
         <div className="composer-box">
@@ -729,8 +732,79 @@ function compactText(c: Extract<ChatItem, { type: 'compact' }>): string {
   return parts.join(' · ');
 }
 
-/** 右侧三个按钮：上一条消息、下一条消息、跳到最下方（照搬 smarttree）。 */
-function MessageNavigation({ scroller, onBottom }: { scroller: React.RefObject<HTMLDivElement | null>; onBottom(): void }) {
+const FOCUS_KEY = 'claudefans.focusMode';
+/** 专注模式：所有对话共用，记在本机 */
+function useFocusMode(): [boolean, () => void] {
+  const [on, setOn] = useState(() => {
+    try {
+      return localStorage.getItem(FOCUS_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () =>
+    setOn((v) => {
+      try {
+        localStorage.setItem(FOCUS_KEY, v ? '0' : '1');
+      } catch {
+        /* 本机存储不可用：只在这次生效 */
+      }
+      return !v;
+    });
+  return [on, toggle];
+}
+
+/** 专注模式下折起来的条目：普通工具调用和思考过程（提问、待办清单、计划这几种照常显示） */
+const KEEP_TOOLS = new Set(['AskUserQuestion', 'TodoWrite', 'ExitPlanMode']);
+const foldable = (item: ChatItem) => item.type === 'thinking' || (item.type === 'tool' && !KEEP_TOOLS.has(item.name));
+type Row = { kind: 'item'; item: ChatItem; index: number } | { kind: 'group'; items: Array<{ item: ChatItem; index: number }> };
+
+/** 把连在一起的工具调用、思考过程并成一组（只有一条的照常显示）。 */
+function foldProcess(items: ChatItem[], from: number): Row[] {
+  const rows: Row[] = [];
+  let run: Array<{ item: ChatItem; index: number }> = [];
+  const close = () => {
+    if (run.length === 1) rows.push({ kind: 'item', ...run[0]! });
+    else if (run.length) rows.push({ kind: 'group', items: run });
+    run = [];
+  };
+  items.forEach((item, i) => {
+    if (foldable(item)) run.push({ item, index: from + i });
+    else {
+      close();
+      rows.push({ kind: 'item', item, index: from + i });
+    }
+  });
+  close();
+  return rows;
+}
+
+/** 折起来的一组：一行写"N 个工具调用"和最后一步在做什么，点开看每一步。 */
+function ProcessGroup({ items }: { items: Array<{ item: ChatItem; index: number }> }) {
+  const tools = items.map((x) => x.item).filter((i): i is Extract<ChatItem, { type: 'tool' }> => i.type === 'tool');
+  const thoughts = items.length - tools.length;
+  const last = tools[tools.length - 1];
+  const state = tools.some((t) => !t.result) ? 'run' : tools.some((t) => t.result?.isError) ? 'err' : 'ok';
+  const label = [tools.length ? `${tools.length} 个工具调用` : '', thoughts ? `${thoughts} 段思考` : ''].filter(Boolean).join('、');
+  return (
+    <details className="msg tool tool-group">
+      <summary>
+        <span className={`badge-dot ${tools.length ? state : 'ok'}`} />
+        <ToolOutlined />
+        <span className="tool-name">{label}</span>
+        <span className="tool-desc">{last ? `${last.name} ${toolSummary(last.name, last.input)}` : ''}</span>
+      </summary>
+      <div className="tool-group-body">
+        {items.map((x) => (
+          <Item key={x.item.id} item={x.item} index={x.index} />
+        ))}
+      </div>
+    </details>
+  );
+}
+
+/** 右侧按钮：专注模式、上一条消息、下一条消息、跳到最下方（后三个照搬 smarttree）。 */
+function MessageNavigation({ scroller, onBottom, focus, onFocus }: { scroller: React.RefObject<HTMLDivElement | null>; onBottom(): void; focus: boolean; onFocus(): void }) {
   const jump = (dir: -1 | 1) => {
     const container = scroller.current;
     if (!container) return;
@@ -741,6 +815,16 @@ function MessageNavigation({ scroller, onBottom }: { scroller: React.RefObject<H
   };
   return (
     <div className="message-navigation">
+      <button
+        type="button"
+        className={focus ? 'on' : undefined}
+        title={focus ? '专注模式已开：工具调用和思考过程折叠成一行（点一下展开全部）' : '专注模式：把工具调用和思考过程折叠成一行'}
+        aria-label="专注模式"
+        aria-pressed={focus}
+        onClick={onFocus}
+      >
+        <EyeInvisibleOutlined style={{ fontSize: 15 }} />
+      </button>
       <button type="button" title="上一条消息" aria-label="上一条消息" onClick={() => jump(-1)}>↑</button>
       <button type="button" title="下一条消息" aria-label="下一条消息" onClick={() => jump(1)}>↓</button>
       <button

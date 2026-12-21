@@ -22,6 +22,8 @@ export interface CodexQuotaView {
   reason?: string;
   at: number;
   stale?: boolean;
+  /** 没登录、或不是订阅登录：不再沿用上次的额度 */
+  signedOut?: boolean;
 }
 
 export interface QuotaView {
@@ -36,6 +38,8 @@ export interface QuotaView {
   /** 数值的采样时间。查询失败时沿用上次成功的数值，at 不变，stale=true */
   at: number;
   stale?: boolean;
+  /** 没登录、或不是订阅登录：不再沿用上次的额度 */
+  signedOut?: boolean;
   /** Codex 的额度；服务器上没有 Codex 时缺省（0.25.0 起） */
   codex?: CodexQuotaView;
   /** Antigravity 的额度；服务器上没有 agy 时缺省（0.35.0 起） */
@@ -91,14 +95,14 @@ export class QuotaProbe {
           let v: QuotaView = { ...claude };
           delete v.codex;
           delete v.agy;
-          // 查询失败：保留上一次成功的数值，但采样时间不变并标记为过期
-          if (v.state !== 'available' && this.cache?.state === 'available') v = { ...this.cache, reason: v.reason, stale: true };
+          // 查询失败：保留上一次成功的数值，但采样时间不变并标记为过期。退出登录不是一时失败，不沿用
+          if (v.state !== 'available' && !v.signedOut && this.cache?.state === 'available') v = { ...this.cache, reason: v.reason, stale: true };
           const lastCodex = this.cache?.codex;
-          if (c && c.state !== 'available' && lastCodex?.state === 'available') c = { ...lastCodex, reason: c.reason, stale: true };
+          if (c && c.state !== 'available' && !c.signedOut && lastCodex?.state === 'available') c = { ...lastCodex, reason: c.reason, stale: true };
           if (c) v.codex = c;
           else delete v.codex;
           const lastAgy = this.cache?.agy;
-          if (g && g.state !== 'available' && lastAgy?.state === 'available') g = { ...lastAgy, reason: g.reason, stale: true };
+          if (g && g.state !== 'available' && !g.signedOut && lastAgy?.state === 'available') g = { ...lastAgy, reason: g.reason, stale: true };
           if (g) v.agy = g;
           else delete v.agy;
           this.cache = v;
@@ -135,7 +139,7 @@ export class QuotaProbe {
               sevenDayResetsAt: ms(r.windows?.seven_day?.resets_at),
               at: Date.now(),
             });
-          else resolve({ state: 'unavailable', reason: r.reason ?? '额度暂不可用', at: Date.now() });
+          else resolve({ state: 'unavailable', reason: r.reason ?? '额度暂不可用', ...(CLAUDE_SIGNED_OUT.test(r.reason ?? '') ? { signedOut: true } : {}), at: Date.now() });
         } catch {
           resolve({ state: 'unavailable', reason: '额度查询超时或没有结果', at: Date.now() });
         }
@@ -146,6 +150,8 @@ export class QuotaProbe {
 }
 
 const AUTH_HINT = /auth|log ?in|sign ?in|credential/i;
+/** 额度脚本报的原因里，属于"没登录 / 不是订阅登录 / 没装"的几种（"订阅已登录，但……"是一时失败，不算） */
+const CLAUDE_SIGNED_OUT = /请先.*登录|未使用 Claude 订阅登录|API 或第三方认证|尚未安装 Claude Code/;
 
 /**
  * 经 Codex app-server 的 account/rateLimits/read 读 Codex 额度。没登录、用 API Key 登录（没有订阅额度）时给出原因。
@@ -173,8 +179,8 @@ export async function readCodexQuota(launcher: string[], home: string, setHome: 
     );
     if (result.error) {
       const { error, account } = result;
-      if (account?.type === 'apiKey') return { state: 'unavailable', reason: '服务器上的 Codex 用的是 API Key 登录，没有订阅额度', at };
-      if (account === null || AUTH_HINT.test(error.rpcMessage)) return { state: 'unavailable', reason: '服务器上的 Codex 还没登录：在服务器终端运行 codex login', at };
+      if (account?.type === 'apiKey') return { state: 'unavailable', reason: '服务器上的 Codex 用的是 API Key 登录，没有订阅额度', signedOut: true, at };
+      if (account === null || AUTH_HINT.test(error.rpcMessage)) return { state: 'unavailable', reason: '服务器上的 Codex 还没登录：在服务器终端运行 codex login', signedOut: true, at };
       return { state: 'unavailable', reason: 'Codex 额度暂不可用：' + error.rpcMessage, at };
     }
     if (!result.limits) return { state: 'unavailable', reason: 'Codex 没有返回额度数据', at };

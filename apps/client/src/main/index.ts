@@ -5,7 +5,7 @@ import type { Attachment, ConnState, Interjection, RunningSession, ScheduledMess
 import { diagLog, diagPath, diagStartup, watchWindow } from './diag';
 import { GatewayClient, GatewayHttpError } from './gateway';
 import { HostBridge } from './hostbridge';
-import { KeyStore } from './keys';
+import { KeyStore, MAX_KEYS } from './keys';
 import { keepLegacyDataDir, migrateUserData } from './migrate';
 import { Settings } from './settings';
 import { parseTicket, type Ticket } from './ticket';
@@ -224,9 +224,13 @@ async function start() {
   const handle = <A extends unknown[], R>(channel: string, fn: (...args: A) => R) => ipcMain.handle(channel, (_e, ...args) => fn(...(args as A)));
 
   handle('keys:current', () => keys.current());
+  handle('keys:list', () => keys.list());
   handle('keys:set', async (ticket: string, name?: string) => {
-    // 先用新 Key 实际连一次，成功后才替换旧 Key
-    const probe = new GatewayClient(parseTicket(ticket));
+    // 先用新 Key 实际连一次，成功后才保存并切换过去
+    const parsed = parseTicket(ticket);
+    const { keys: kept } = keys.list();
+    if (kept.length >= MAX_KEYS && !kept.some((k) => k.id === parsed.id)) throw new Error(`最多保存 ${MAX_KEYS} 把 Key，请先删除一把`);
+    const probe = new GatewayClient(parsed);
     try {
       await probe.http('GET', '/v1/me');
     } catch (error) {
@@ -236,12 +240,24 @@ async function start() {
     connect();
     return saved;
   });
-  handle('keys:remove', () => {
+  // 切换 Key：断开当前的，连上另一把（同一时间只连一把）
+  handle('keys:use', (id: string) => {
+    const before = keys.current()?.id;
+    keys.use(String(id));
+    if (before !== id || !client) connect();
+  });
+  handle('keys:remove', (id?: string) => {
+    const before = keys.current()?.id;
+    const target = typeof id === 'string' ? id : before;
+    if (!target) return;
+    const next = keys.remove(target);
+    if (target !== before) return;
+    // 删的是当前 Key：断开，改连剩下的另一把（没有了就保持未连接）
     client?.stop();
     client = undefined;
     keyError = undefined;
-    keys.remove();
     setHost({ state: 'offline' });
+    if (next) connect();
   });
 
   handle('conn:connect', () => connect());

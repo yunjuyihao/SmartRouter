@@ -229,11 +229,16 @@ export interface ClientApi {
   /** 安卓：后台运行是否已放行（不受电池优化限制）、请用户放行、打开本应用的系统设置。其他平台没有 */
   background?: { allowed(): boolean; request(): void; settings(): void };
   keys: {
-    /** 同一时间只保存一把 Key */
+    /** 当前（正在用的）Key */
     current(): Promise<SavedKey | null>;
-    /** 保存并替换当前 Key */
+    /** 电脑客户端：保存的全部 Key（最多三把）与当前是哪把。手机只保存一把，没有这项 */
+    list?(): Promise<{ keys: SavedKey[]; current: string | null }>;
+    /** 保存一把 Key 并设为当前（手机：替换唯一的那把） */
     set(ticket: string, name?: string): Promise<SavedKey>;
-    remove(): Promise<void>;
+    /** 电脑客户端：切换到另一把已保存的 Key（断开当前的，连上它） */
+    use?(id: string): Promise<void>;
+    /** 删除一把 Key，不传 ID 时删当前的 */
+    remove(id?: string): Promise<void>;
   };
   conn: {
     connect(): Promise<void>;

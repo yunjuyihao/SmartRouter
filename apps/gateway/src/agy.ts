@@ -54,7 +54,11 @@ export interface AgyQuotaView {
   reason?: string;
   at: number;
   stale?: boolean;
+  /** 服务器上的 agy 没登录（或已退出登录）：不再沿用上次的额度 */
+  signedOut?: boolean;
 }
+
+const SIGNED_OUT = '服务器上的 Antigravity 没有登录（或已退出登录）';
 
 /** ACP 的传输层（测试时换成进程内的假 agy）。 */
 export interface AcpTransport {
@@ -340,7 +344,7 @@ export function parseUsage(output: string, at = Date.now()): AgyQuotaView {
       g.weeklyResetsAt = resets;
     }
   }
-  if (!groups.size) return { state: 'unavailable', reason: /log ?in|sign ?in|auth/i.test(output) ? '服务器上的 Antigravity 还没登录' : 'Antigravity 没有返回额度数据', at };
+  if (!groups.size) return /log ?in|sign ?in|auth/i.test(output) ? { state: 'unavailable', reason: SIGNED_OUT, signedOut: true, at } : { state: 'unavailable', reason: 'Antigravity 没有返回额度数据', at };
   return { state: 'available', groups: [...groups.values()], at };
 }
 
@@ -625,7 +629,10 @@ export class AgyRuntime {
     try {
       return parseUsage(await this.cli(['usage']));
     } catch (error) {
-      return { state: 'unavailable', reason: 'Antigravity 额度查询失败：' + (error as Error).message, at: Date.now() };
+      const message = (error as Error).message;
+      // 未登录时 agy usage 以出错退出："Please sign in to view account usage…"
+      if (/sign ?in|log ?in/i.test(message)) return { state: 'unavailable', reason: SIGNED_OUT, signedOut: true, at: Date.now() };
+      return { state: 'unavailable', reason: 'Antigravity 额度查询失败：' + message, at: Date.now() };
     }
   }
 
