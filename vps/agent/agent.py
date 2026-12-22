@@ -6,6 +6,7 @@
 不移植：SOCKS 开发模式、旧网关、目录挂载、CloudCLI 公网开放。
 SmartRouter 新增：安装 CloudCLI 时自动创建网页账户（密码只存 root 可读的状态文件，管理端维护模块里查看），
 部署模块单独一步"安装 Codex"（直接装最新版，终端输入 codex），维护模块"检查并更新 GPT 模型"负责升级和模型清单。
+维护模块"检查并更新 Claude Code"：装官方最新版（新模型先在最新版里提供），不重启 CloudCLI。
 部署模块"安装 Antigravity"：用 Google 官方安装脚本给工作用户装 agy（之后它自己后台更新），网关直接通过 agy acp 调用。
 """
 import fcntl,hashlib,ipaddress,json,os,pwd,re,secrets,shutil,subprocess,sys,time,tempfile
@@ -26,7 +27,7 @@ def error_code(error):
     if isinstance(error,subprocess.TimeoutExpired):return 'timeout'
     return 'operation_failed'
 
-LONG_OPERATIONS={'account','localization','desktop','chrome','input','input_remove','claude','ssh','cloud','codex','codex_models','agy'}
+LONG_OPERATIONS={'account','localization','desktop','chrome','input','input_remove','claude','claude_update','ssh','cloud','codex','codex_models','agy'}
 INPUT_PACKAGES=['fcitx5','fcitx5-pinyin','fcitx5-frontend-gtk3','fcitx5-frontend-qt5']
 INPUT_AUTOSTART='.config/autostart/fcitx5.desktop'
 INPUT_DESKTOP='[Desktop Entry]\nType=Application\nName=Fcitx5\nExec=fcitx5 -d\nTerminal=false\n'
@@ -106,7 +107,7 @@ def account():
 
 def home():return Path(pwd.getpwnam(account()['username']).pw_dir)
 USER_FILES = r"""
-import json,os,pathlib,re,sys,tempfile
+import json,os,pathlib,re,subprocess,sys,tempfile
 request=json.load(sys.stdin);base=pathlib.Path(os.environ['HOME']).resolve();relative=pathlib.Path(request['relative'])
 if relative.is_absolute() or '..' in relative.parts:raise ValueError('用户目录路径无效。')
 target=base/relative;operation=request['operation']
@@ -141,16 +142,36 @@ if operation=='install_claude':
     if not directory.resolve().is_relative_to(base):raise ValueError('Claude Code 安装路径指向主目录之外。')
     directory.mkdir(parents=True,exist_ok=True)
     destination=directory/request['release']
+    previous=target.resolve() if target.is_symlink() else None
     with tempfile.NamedTemporaryFile(dir=directory,delete=False) as f:
         temporary=pathlib.Path(f.name)
         with open(request['source'],'rb') as source:shutil.copyfileobj(source,f)
     try:
-        temporary.chmod(0o755);os.replace(temporary,destination)
+        temporary.chmod(0o755)
+        # 先确认新程序真的能运行，再切换：跑不起来时现有版本原样保留
+        try:
+            check=subprocess.run([str(temporary),'--version'],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=60)
+            works=check.returncode==0 and check.stdout.split()[:1]==[request['release']]
+        except (OSError,subprocess.TimeoutExpired):works=False
+        if not works:raise ValueError('新下载的 Claude Code 在这台服务器上不能运行，未切换，原来的版本保持不变。')
+        os.replace(temporary,destination)
         target.parent.mkdir(parents=True,exist_ok=True)
         link=target.with_name('.claude-link-'+str(os.getpid()))
         try:link.symlink_to(destination);os.replace(link,target)
         finally:link.unlink(missing_ok=True)
     finally:temporary.unlink(missing_ok=True)
+    removed=[]
+    if request.get('prune') and previous and previous!=destination:
+        # 每版 300–400 MB：只留新版和换下来的那一版（可回退）；还有对话在用的版本也不删
+        used={previous.name,destination.name}
+        for entry in pathlib.Path('/proc').glob('[0-9]*/exe'):
+            try:running=pathlib.Path(os.readlink(entry))
+            except OSError:continue
+            if running.parent==directory.resolve():used.add(running.name)
+        for old in sorted(directory.iterdir()):
+            if old.name in used or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',old.name) or old.is_symlink() or not old.is_file():continue
+            old.unlink();removed.append(old.name)
+    print(json.dumps({'removed':removed}))
     sys.exit(0)
 if operation=='read':
     if not target.is_file():print(json.dumps(''));sys.exit(0)
@@ -554,9 +575,10 @@ def file_sha256(file):
     for block in iter(lambda:file.read(1024*1024),b''):digest.update(block)
     return digest.hexdigest()
 
-def download_claude(target,installed=None):
+def download_claude(target,installed=None,channel='stable',current_version=''):
     """下载并校验官方 Claude Code，返回 (版本号, 是否新下载)。installed(版本号) 给出已装的同版本文件时，
-    先用官方校验值核对它，一致就不再重复下载。"""
+    先用官方校验值核对它，一致就不再重复下载。channel：stable 是官方稳定版（比最新版晚约一周），latest 是最新版。
+    current_version（已装且能运行的官方版本）比该渠道更新时保留它，不降级。"""
     import platform,socket,urllib.request,urllib.error
     target_platform={'x86_64':'linux-x64','aarch64':'linux-arm64'}.get(platform.machine())
     if not target_platform:raise RuntimeError('Claude Code 当前仅支持 x86_64 或 ARM64 Ubuntu。')
@@ -570,8 +592,11 @@ def download_claude(target,installed=None):
     def fetch(path):return opener.open(base+path,timeout=45)
     try:
         log('正在通过 VPS 网络获取 Claude Code 官方版本和校验信息…')
-        with fetch('/stable') as response:release=response.read(129).decode('ascii',errors='replace').strip()
+        with fetch('/'+channel) as response:release=response.read(129).decode('ascii',errors='replace').strip()
         if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',release):raise RuntimeError('Claude Code 官方版本信息无效。')
+        if version_key(current_version)>version_key(release):
+            log('已装的 Claude Code '+current_version+' 比官方'+('稳定版' if channel=='stable' else '最新版')+' '+release+' 新，保留不动。')
+            return current_version,False
         with fetch('/'+release+'/manifest.json') as response:manifest_bytes=response.read(1024*1024+1)
         try:
             if len(manifest_bytes)>1024*1024:raise ValueError('manifest size')
@@ -611,29 +636,54 @@ def download_claude(target,installed=None):
             raise OperationError('dns_failure' if dns else 'package_fetch_failed','VPS 无法连接 Claude Code 官方下载服务'+('：DNS 域名解析失败。' if dns else '。')) from error
         raise
 
-def setup_claude(options):
-    account();apt(['curl','ca-certificates','git','tmux'])
-    def installed(release):
-        # 只认 ~/.local/bin/claude 正指向的官方同版本文件（自动更新到别的版本时照常重装官方稳定版）
-        base=home().resolve();link=home()/'.local/bin/claude';expected=base/'.local/share/claude/versions'/release
-        try:
-            if link.resolve()==expected.resolve()==expected and expected.is_file() and os.access(expected,os.X_OK):return expected
-        except OSError:pass
-        return None
+def claude_file(release):
+    """~/.local/bin/claude 正指向的官方同版本文件；不是（自己用别的方式装的、文件缺失）时返回 None。"""
+    base=home().resolve();link=home()/'.local/bin/claude';expected=base/'.local/share/claude/versions'/release
+    try:
+        if link.resolve()==expected.resolve()==expected and expected.is_file() and os.access(expected,os.X_OK):return expected
+    except OSError:pass
+    return None
+
+def claude_version():
+    """已装且能运行的官方 Claude Code 版本号；没有时返回空。"""
+    match=re.match(r'(\d+\.\d+\.\d+) \(Claude Code\)',version(home()/'.local/bin/claude'))
+    return match[1] if match and claude_file(match[1]) else ''
+
+def install_claude(channel,prune=False):
+    """装官方 channel 渠道的 Claude Code（已装的不比它旧就跳过），返回是否换了版本。"""
     with tempfile.TemporaryDirectory(prefix='claude-install-',dir='/opt/safe-code') as directory:
         source=Path(directory)/'claude'
-        release,fresh=download_claude(source,installed)
+        release,fresh=download_claude(source,claude_file,channel,claude_version())
         if fresh:
             # The verified file can be read, but cannot be replaced by the work user.
             source.chmod(0o444);Path(directory).chmod(0o755)
             log('正在为普通工作用户安装已校验的 Claude Code…')
-            user_files('install_claude','.local/bin/claude',source=str(source),release=release)
+            done=user_files('install_claude','.local/bin/claude',source=str(source),release=release,prune=prune)
+            removed=json.loads(done.stdout).get('removed')
+            if removed:log('已删除不再使用的旧版本：'+'、'.join(removed)+'。')
+    if not version(home()/'.local/bin/claude'):raise RuntimeError('Claude Code 安装后未找到有效程序。')
+    return fresh
+
+def setup_claude(options):
+    account();apt(['curl','ca-certificates','git','tmux'])
+    install_claude('stable')
     value=version(home()/'.local/bin/claude')
-    if not value:raise RuntimeError('Claude Code 安装后未找到有效程序。')
     user_files('append_unique','.profile',content='export PATH="$HOME/.local/bin:$PATH"',mode=0o644)
     setup_claude_defaults()
     log(value+'；请由本人完成 Claude 账号授权。')
 
+def setup_claude_update(options):
+    """维护模块"检查并更新 Claude Code"：换成官方最新版。模型菜单里的 Opus、Sonnet 是别名，指向哪一代由 Claude Code 决定，
+    所以不用改模型清单；CloudCLI 每轮对话都重新启动这个程序，也不用重启。"""
+    before=version(home()/'.local/bin/claude')
+    if 'Claude Code' not in before:raise RuntimeError('这台服务器还没装好 Claude Code，请先在部署模块运行"安装 Claude Code"。')
+    log('当前：'+before+'。')
+    if shutil.disk_usage('/opt/safe-code').free<CLAUDE_UPDATE_SPACE:raise OperationError('disk_full','磁盘剩余空间不足 1.5 GB，未更新 Claude Code。请先清理空间。')
+    if install_claude('latest',prune=True):
+        log('已更新到 '+version(home()/'.local/bin/claude')+'。CloudCLI 不用重启：正在回复的对话不受影响，下一条消息起用新版。')
+    else:log('不用更新。')
+
+CLAUDE_UPDATE_SPACE=1536*1024**2
 AGY_INSTALL_URL='https://antigravity.google/cli/install.sh'
 AGY_BIN='.local/bin/agy'
 AGY_TOKEN='.gemini/antigravity-cli/antigravity-oauth-token-unified'
@@ -1241,7 +1291,7 @@ def main():
             if op=='ip_commit':result(network.commit(options['token']));return
             if op=='ip_rollback':result(network.rollback(options['token']));return
             raise RuntimeError('未知网络操作。')
-        mapping={'account':setup_account,'localization':setup_locale,'desktop':setup_desktop,'chrome':setup_chrome,'input':setup_input,'input_remove':remove_input,'claude':setup_claude,'cloud':setup_cloud,'codex':setup_codex,'codex_models':setup_codex_models,'agy':setup_agy}
+        mapping={'account':setup_account,'localization':setup_locale,'desktop':setup_desktop,'chrome':setup_chrome,'input':setup_input,'input_remove':remove_input,'claude':setup_claude,'claude_update':setup_claude_update,'cloud':setup_cloud,'codex':setup_codex,'codex_models':setup_codex_models,'agy':setup_agy}
         if op not in mapping:raise RuntimeError('未知部署操作。')
         log('开始部署：'+op)
         if (op=='account' and not read_config()) or op in ['localization','desktop','chrome','input','claude','cloud']:

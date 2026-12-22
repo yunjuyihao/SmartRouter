@@ -6,7 +6,7 @@ import { JobLog } from './JobLog';
 const api = window.claudefans;
 const clean = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
-/** 维护模式：更改账密、远程桌面、打开 CloudCLI、检查并更新 GPT 模型、出入口 IP。 */
+/** 维护模式：更改账密、远程桌面、打开 CloudCLI、检查并更新 Claude Code、检查并更新 GPT 模型、出入口 IP。 */
 export function MaintenanceDrawer({ server, open, onClose }: { server: ServerView; open: boolean; onClose(): void }) {
   const { message, modal } = AntApp.useApp();
   const [info, setInfo] = useState<ServerInfoView>();
@@ -104,6 +104,23 @@ export function MaintenanceDrawer({ server, open, onClose }: { server: ServerVie
                   </Descriptions.Item>
                 )}
               </Descriptions>
+            )}
+          </Card>
+
+          <Card size="small" title="Claude Code 与 Claude 模型">
+            <Typography.Paragraph type="secondary">
+              把服务器上的 Claude Code 更新到官方最新版。对话里选的 Opus、Sonnet 会自动用上这一版支持的最新模型。不重启 CloudCLI，正在进行的对话不受影响，下一条消息起用新版。
+            </Typography.Paragraph>
+            <Space wrap>
+              <Button type="primary" loading={busy === 'claude'} disabled={running || !info.statuses.claude} onClick={() => void act('claude', () => api.ops.deploy(server.id, 'claude_update', {}), '已开始检查并更新 Claude Code')}>
+                检查并更新 Claude Code
+              </Button>
+              {!info.statuses.claude && <Typography.Text type="secondary">请先在部署模块运行“安装 Claude Code”</Typography.Text>}
+            </Space>
+            {info.statuses.claude && info.claudeVersion && (
+              <div style={{ marginTop: 8 }}>
+                <Typography.Text type="secondary">当前 Claude Code {info.claudeVersion.replace(/\s*\(Claude Code\)$/, '')}</Typography.Text>
+              </div>
             )}
           </Card>
 

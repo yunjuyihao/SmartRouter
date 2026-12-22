@@ -1,5 +1,5 @@
 /**
- * Claude API 官方标准价，2026-11-19 核对：https://platform.claude.com/docs/en/about-claude/pricing
+ * Claude API 官方标准价，2026-12-22 核对：https://platform.claude.com/docs/en/about-claude/pricing
  * 移植自 Safe Code 的 pricing.py（MIT License, Copyright (c) 2026 Safe Code contributors）。
  * 单位：纳美元 / token，顺序为 输入、输出、缓存读取、5 分钟缓存写入。1 小时缓存写入按输入价的 2 倍计。
  */
@@ -9,10 +9,12 @@ const RATES: Record<string, Rates> = {
   'fable-5-2': [8000, 40000, 200, 10000],
   'fable-5-1': [10000, 50000, 250, 12500],
   'fable-5': [10000, 50000, 1000, 12500],
+  'opus-5-6': [4000, 20000, 200, 5000],
   'opus-5-5': [4000, 20000, 200, 5000],
   'opus-5': [5000, 25000, 500, 6250],
   'opus-4-1': [15000, 75000, 1500, 18750],
   'opus-4': [15000, 75000, 1500, 18750],
+  'sonnet-5-6': [2000, 10000, 100, 2500],
   'sonnet-5-5': [2000, 10000, 100, 2500],
   'sonnet-5': [2000, 10000, 200, 2500],
   'sonnet-4-6': [3000, 15000, 300, 3750],

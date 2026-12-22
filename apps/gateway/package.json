@@ -1,6 +1,6 @@
 {
   "name": "@claudefans/gateway",
-  "version": "0.38.0",
+  "version": "0.39.0",
   "private": true,
   "description": "SmartRouter 网关：Key 鉴权、按 Key 隔离 CloudCLI 项目与会话、并发排队、断线续传",
   "license": "AGPL-3.0-only",

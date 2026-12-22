@@ -14,6 +14,11 @@ describe('pricing', () => {
     const n = priceNanos('claude-opus-5-5', { input: 1000, output: 100, cacheRead: 1000, cacheWrite: 1000, cacheWrite1h: 400 });
     expect(n).toBe(4_000_000 + 2_000_000 + 200_000 + 3_000_000 + 3_200_000);
   });
+  it('prices the 5.6 models', () => {
+    const t = { input: 1000, output: 100, cacheRead: 1000, cacheWrite: 1000, cacheWrite1h: 400 };
+    expect(priceNanos('claude-opus-5-6', t)).toBe(4_000_000 + 2_000_000 + 200_000 + 3_000_000 + 3_200_000);
+    expect(priceNanos('claude-sonnet-5-6[1m]', t)).toBe(2_000_000 + 1_000_000 + 100_000 + 1_500_000 + 1_600_000);
+  });
   it('handles suffixes and unknown models', () => {
     expect(priceNanos('claude-sonnet-5-5[1m]', { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 })).toBe(2000);
     expect(priceNanos('gpt-x', { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 })).toBeNull();
