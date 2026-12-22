@@ -124,7 +124,7 @@ export class QuotaProbe {
       const dir = this.opts.workdir && this.opts.workdir.length <= 90 ? [this.opts.workdir] : [];
       const child = spawn('python3', ['-I', '-', ...dir], { stdio: ['pipe', 'pipe', 'ignore'] });
       let out = '';
-      const timer = setTimeout(() => child.kill('SIGKILL'), 45_000);
+      const timer = setTimeout(() => child.kill('SIGKILL'), 70_000);
       child.stdout.on('data', (d) => (out += d));
       child.on('error', () => resolve({ state: 'unavailable', reason: '服务器上无法运行额度查询', at: Date.now() }));
       child.on('close', () => {

@@ -1,7 +1,7 @@
 {
   "name": "@claudefans/client",
   "productName": "SmartRouter Client",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "SmartRouter Client：用签发的 Key 连接服务器，与服务器上的 Claude Code 对话",
   "author": "云居一号",
   "license": "AGPL-3.0-only",

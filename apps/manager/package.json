@@ -1,7 +1,7 @@
 {
   "name": "@claudefans/manager",
   "productName": "SmartRouter Manager",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "SmartRouter Manager：多 VPS 的 Claude 运行环境管理",
   "author": "云居一号",
   "license": "AGPL-3.0-only",

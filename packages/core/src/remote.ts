@@ -71,7 +71,7 @@ export const readWorkAccount = (ssh: SshSupervisor, prefix: string) => runPython
 export function readQuota(ssh: SshSupervisor, prefix: string, account: { username: string; home: string }): Promise<QuotaWindows> {
   if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(account.username) || !account.home.startsWith('/')) throw new Error('工作账户信息无效');
   const asUser = `${prefix}runuser -u ${quote(account.username)} -- env -i HOME=${quote(account.home)} PATH=/usr/bin:/bin LANG=C.UTF-8 `;
-  return runPython<QuotaWindows>(ssh, claudeUsageScript, { prefix: asUser, timeoutMs: 40_000 });
+  return runPython<QuotaWindows>(ssh, claudeUsageScript, { prefix: asUser, timeoutMs: 75_000 });
 }
 
 /** 服务器实际出口 IP（经服务器自身网络访问）。 */

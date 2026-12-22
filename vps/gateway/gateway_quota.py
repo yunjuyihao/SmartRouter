@@ -20,7 +20,7 @@ def main():
         return
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(70)
+            conn.settimeout(80)
             conn.connect(path)
             conn.sendall(b'{"op":"quota","refresh":true}\n')
             data = b''
