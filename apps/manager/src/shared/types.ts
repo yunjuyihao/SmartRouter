@@ -269,7 +269,8 @@ export interface ManagerApi {
     status(id: string): Promise<GatewayStatusView>;
     install(id: string, cloudcli?: CloudCliCredentials): Promise<{ version: string; origin: string; log: string[] }>;
     issue(id: string, note: string, name: string): Promise<{ id: string; ticket: string }>;
-    updateKey(id: string, keyId: string, patch: KeyPatch): Promise<unknown>;
+    /** 返回改后的这把 Key */
+    updateKey(id: string, keyId: string, patch: KeyPatch): Promise<GatewayKeyView>;
     deleteKey(id: string, keyId: string): Promise<unknown>;
     /** 这把 Key 的已用额度归零 */
     resetUsage(id: string, keyId: string): Promise<unknown>;

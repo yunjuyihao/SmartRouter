@@ -970,6 +970,18 @@ describe('gateway', () => {
     expect(JSON.parse(plain.body).messages).toHaveLength(3);
   });
 
+  it('compresses chat traffic for clients that support it and still serves those that do not', async () => {
+    const a = await client(secretA);
+    await a.next((f) => f.kind === 'cf_hello');
+    expect(a.ws.extensions).toContain('permessage-deflate');
+    const plain = new WebSocket(base.replace('https', 'wss') + '/v1/ws?client=mobile', { headers: { authorization: 'Bearer ' + secretA }, perMessageDeflate: false });
+    const hello = await new Promise<Frame>((r, no) => (plain.once('message', (d) => r(JSON.parse(String(d)) as Frame)), plain.once('error', no)));
+    expect(plain.extensions).toBe('');
+    expect(hello.kind).toBe('cf_hello');
+    a.ws.close();
+    plain.close();
+  });
+
   it('allows one computer per key (the newest wins) while phones are unlimited', async () => {
     const first = await client(secretA);
     await first.next((f) => f.kind === 'cf_hello');

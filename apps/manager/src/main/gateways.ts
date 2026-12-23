@@ -50,9 +50,9 @@ export class GatewayService {
     return next;
   }
 
-  private async prefix(id: string): Promise<string> {
+  private async prefix(id: string, maxAge = 5 * 60_000): Promise<string> {
     const cached = this.prefixes.get(id);
-    if (cached && Date.now() - cached.at < 5 * 60_000) return cached.value;
+    if (cached && Date.now() - cached.at < maxAge) return cached.value;
     const { ssh } = this.fleet.connection(id);
     const value = adminPrefix(await readSessionFacts(ssh));
     if (value === null) throw new GatewayOpError('root_required', '登录账户不是 root，也没有免密 sudo，无法管理网关。');
@@ -60,9 +60,9 @@ export class GatewayService {
     return value;
   }
 
-  private async manifest(id: string): Promise<GatewayManifest> {
+  private async manifest(id: string, maxAge = 60_000): Promise<GatewayManifest> {
     const cached = this.manifests.get(id);
-    if (cached && Date.now() - cached.at < 60_000) return cached.value;
+    if (cached && Date.now() - cached.at < maxAge) return cached.value;
     const probe = await probeGateway(this.fleet.connection(id).ssh, await this.prefix(id));
     if (!probe.installed || !probe.manifest) throw new GatewayOpError('not_installed', '这台服务器还没有安装 SmartRouter 网关。');
     this.manifests.set(id, { at: Date.now(), value: probe.manifest });
@@ -73,6 +73,25 @@ export class GatewayService {
     return this.serial(id, async () => {
       const prefix = await this.prefix(id);
       return gatewayAdmin<T>(this.fleet.connection(id).ssh, prefix, await this.manifest(id), request, { idempotent });
+    });
+  }
+
+  /**
+   * 只发一条远程命令：登录方式和网关位置直接用记住的，不管记了多久。
+   * 万一已经变了（换了登录账户、网关重装过），命令没有应答，就重新查一次再发。只用于重复执行也无妨的操作。
+   */
+  private direct<T>(id: string, request: Record<string, unknown>): Promise<T> {
+    return this.serial(id, async () => {
+      const send = async () =>
+        gatewayAdmin<T>(this.fleet.connection(id).ssh, await this.prefix(id, Infinity), await this.manifest(id, Infinity), request, { idempotent: true });
+      try {
+        return await send();
+      } catch (error) {
+        if (!(error instanceof GatewayOpError) || error.code !== 'admin_unreachable') throw error;
+        this.prefixes.delete(id);
+        this.manifests.delete(id);
+        return send();
+      }
     });
   }
 
@@ -128,7 +147,7 @@ export class GatewayService {
   }
 
   async updateKey(id: string, keyId: string, patch: KeyPatch) {
-    const updated = await this.admin<GatewayKeyView>(id, { op: 'keys.update', id: keyId, ...patch });
+    const updated = await this.direct<GatewayKeyView>(id, { op: 'keys.update', id: keyId, ...patch });
     // 0.31.0 以前的网关不认识 providers，会直接忽略：不能让界面以为已经改好了
     if (patch.providers && !Array.isArray(updated?.providers)) throw new Error('这台服务器的网关版本过旧，不支持设置 Key 的可用类型，请先更新网关');
     return updated;

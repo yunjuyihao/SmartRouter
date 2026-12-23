@@ -922,7 +922,8 @@ export class Gateway {
       });
     });
     // 浏览器带子协议连接时必须选中一个，否则浏览器会断开
-    const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024, handleProtocols: (offered) => (offered.has('smartrouter') ? 'smartrouter' : false) });
+    // 聊天内容压缩后再发（对方支持才用，电脑和安卓客户端都支持）：AI 输出时流量约为原来的几分之一
+    const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024, perMessageDeflate: true, handleProtocols: (offered) => (offered.has('smartrouter') ? 'smartrouter' : false) });
     server.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url ?? '/', 'https://gateway');
       if (url.pathname !== '/v1/ws' || !hasBearer(req)) {

@@ -430,7 +430,7 @@ class Bridge implements TunnelPeer {
   }
 
   sendData(data: Buffer) {
-    if (this.client.readyState === WebSocket.OPEN) this.client.send(data, { binary: true });
+    if (this.client.readyState === WebSocket.OPEN) this.client.send(data, { binary: true, compress: false }); // 已加密的 SSH 数据，压不动
   }
 
   buffered() {

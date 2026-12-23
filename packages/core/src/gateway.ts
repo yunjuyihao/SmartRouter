@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import installScript from '../../../vps/gateway/install_gateway.py?raw';
 import probeScript from '../../../vps/gateway/gateway_probe.py?raw';
 import { quote, runPython } from './remote.js';
@@ -80,7 +81,21 @@ export async function installGateway(ssh: SshSupervisor, prefix: string, opts: I
   throw new GatewayOpError('unexpected', (result.stderr || result.stdout).trim().split('\n').slice(-5).join('\n') || `安装器退出码 ${result.code}`);
 }
 
-/** 调用网关的本机管理通道（以工作用户身份运行网关程序的 admin 子命令，请求经标准输入传入）。 */
+/** 解开 `gzip | base64` 传回来的输出。解不开时返回空字符串，由调用方按"没有响应"处理。 */
+function unpack(stdout: string): string {
+  try {
+    return gunzipSync(Buffer.from(stdout, 'base64'), { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 调用网关的本机管理通道（以工作用户身份运行网关程序的 admin 子命令，请求经标准输入传入）。
+ * 回复先在服务器上压缩再传：用量明细有几百 KB，压缩后只剩几十 KB。
+ * 不要改用 SSH 自带的压缩：OpenSSH 往外发时只做最弱的一档（约省四成），
+ * 而且 ssh2 开了压缩后，断线时会抛出接不住的异常，正在执行的命令也不会结束。
+ */
 export async function gatewayAdmin<T = unknown>(
   ssh: SshSupervisor,
   prefix: string,
@@ -89,14 +104,15 @@ export async function gatewayAdmin<T = unknown>(
   opts: { idempotent?: boolean } = {},
 ): Promise<T> {
   const m = checkManifest(manifest);
-  const command = `${prefix}runuser -u ${quote(m.user)} -- ${quote(m.node)} ${quote(m.bundle)} admin --config ${quote(m.config)}`;
+  const command = `${prefix}runuser -u ${quote(m.user)} -- ${quote(m.node)} ${quote(m.bundle)} admin --config ${quote(m.config)} | gzip -c | base64 -w0`;
   const result = await ssh.exec(command, { stdin: JSON.stringify(request), timeoutMs: 40_000, retryOnDisconnect: opts.idempotent ?? false });
-  const line = result.stdout.trim().split('\n').pop() ?? '';
+  const stdout = unpack(result.stdout);
+  const line = stdout.split('\n').pop() ?? '';
   let reply: { value?: T; error?: string };
   try {
     reply = JSON.parse(line) as { value?: T; error?: string };
   } catch {
-    throw new GatewayOpError('admin_unreachable', (result.stderr || result.stdout).trim().split('\n').pop() || '网关管理通道没有响应，网关可能没有运行。');
+    throw new GatewayOpError('admin_unreachable', (result.stderr || stdout).trim().split('\n').pop() || '网关管理通道没有响应，网关可能没有运行。');
   }
   if (reply.error) throw new GatewayOpError('admin_error', reply.error);
   return reply.value as T;

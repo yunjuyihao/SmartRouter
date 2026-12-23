@@ -50,7 +50,9 @@ final class PinnedClient {
       SSLContext ctx = SSLContext.getInstance("TLS");
       ctx.init(null, new TrustManager[] { trust }, null);
       OkHttpClient.Builder b = new OkHttpClient.Builder()
-          .sslSocketFactory(ctx.getSocketFactory(), trust)
+          // 丢包时抢连，见 RacingSocketFactory
+          .socketFactory(new RacingSocketFactory())
+          .sslSocketFactory(RacingSocketFactory.unwrapping(ctx.getSocketFactory()), trust)
           .connectTimeout(15, TimeUnit.SECONDS)
           .retryOnConnectionFailure(false);
       if (longLived) {

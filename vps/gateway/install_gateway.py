@@ -222,9 +222,8 @@ def unit_text(user, home, node, config):
         'PrivateTmp=true',
         'ProtectSystem=strict',
         'ReadWritePaths=' + home,
-        # 查 Claude 额度时会在网关名下启动一个约 240MB 的 Claude Code，256M 总是贴着上限
-        'MemoryMax=768M',
-        # 内存不足时只结束被选中的进程（如查额度的 Claude Code），不连带停掉网关
+        # 不设 MemoryMax：agy 由网关直接启动，它和它跑的命令都算在网关名下，设了上限（原来 768M）长对话会中途被杀。
+        # 整机内存不足时只结束被选中的进程（优先 agy，见 agy.ts 的 preferOomKill），不连带停掉网关
         'OOMPolicy=continue',
         '',
         '[Install]',

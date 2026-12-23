@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ProbeWindow, Semaphore, backoffDelay, isPublicIPv4, isSafeHost, parsePingOutput, parsePurity, quote } from '../src/index.js';
-import { makeTicket, refreshTicket } from '../src/gateway.js';
+import { gzipSync } from 'node:zlib';
+import { gatewayAdmin, makeTicket, refreshTicket, type GatewayManifest } from '../src/gateway.js';
+import type { SshSupervisor } from '../src/index.js';
 
 describe('backoffDelay', () => {
   it('grows exponentially with jitter and caps', () => {
@@ -96,6 +98,26 @@ describe('IP purity', () => {
 describe('quote', () => {
   it('escapes single quotes for POSIX shells', () => {
     expect(quote("it's")).toBe(`'it'"'"'s'`);
+  });
+});
+
+describe('gatewayAdmin', () => {
+  const manifest = { user: 'workspace', node: '/usr/bin/node', bundle: '/opt/g.mjs', config: '/etc/g.json' } as GatewayManifest;
+  const call = (stdout: string, stderr = '') => {
+    const ssh = { exec: async (command: string) => (expect(command).toMatch(/ \| gzip -c \| base64 -w0$/), { code: 0, stdout, stderr }) } as unknown as SshSupervisor;
+    return gatewayAdmin(ssh, '', manifest, { op: 'x' });
+  };
+  const pack = (text: string) => gzipSync(text).toString('base64');
+
+  it('unpacks the compressed reply', async () => {
+    await expect(call(pack(JSON.stringify({ value: { 备注: '中文' } }) + '\n'))).resolves.toEqual({ 备注: '中文' });
+    await expect(call(pack('{"error":"没有这把 Key"}\n'))).rejects.toMatchObject({ code: 'admin_error', message: '没有这把 Key' });
+  });
+
+  it('reports an unreachable gateway when the reply is empty or unreadable', async () => {
+    await expect(call(pack(''), 'runuser: failed\n')).rejects.toMatchObject({ code: 'admin_unreachable', message: 'runuser: failed' });
+    await expect(call('')).rejects.toMatchObject({ code: 'admin_unreachable' });
+    await expect(call('not base64 gzip')).rejects.toMatchObject({ code: 'admin_unreachable' });
   });
 });
 

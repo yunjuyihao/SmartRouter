@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { request as httpsRequest, type RequestOptions } from 'node:https';
+import { request as httpsRequest } from 'node:https';
 import { connect, type Socket } from 'node:net';
 import { gunzip } from 'node:zlib';
 import WebSocket from 'ws';
 import type { ConnState, Frame, SendOptions } from '../shared/types';
+import { RaceAgent, raceTls, type RaceTarget } from './race';
 import { LETSENCRYPT_ROOTS } from './roots';
 import type { Ticket } from './ticket';
 
@@ -18,8 +19,12 @@ export class GatewayHttpError extends Error {
   }
 }
 
+/** 连接已建好、请求已发出，还没等到网关应答的时限 */
+const HANDSHAKE_MS = 8_000;
+
+/** 重连前等多久：第一次 0.5～1 秒，逐次加倍，最多 4～8 秒 */
 function backoff(attempt: number): number {
-  const ceiling = Math.min(30_000, 1000 * 2 ** Math.min(attempt, 10));
+  const ceiling = Math.min(8_000, 1000 * 2 ** Math.min(attempt, 10));
   return Math.round(ceiling / 2 + (Math.random() * ceiling) / 2);
 }
 
@@ -31,6 +36,7 @@ interface Outgoing {
 /**
  * 与一台网关的全部通信。可靠性要点：
  * - TLS 只信任 Let's Encrypt 的根证书，并核对证书写的正是 Key 里的 IP；
+ * - 建立连接时迟迟不通就同时再试一条，先通的先用（见 race.ts），少受丢包影响；
  * - WebSocket 断线后自动重连（指数退避），重连后按每个会话的 lastSeq 重新订阅，由 CloudCLI 补发；
  * - 发出的消息在得到网关确认（已派发/排队/重复）之前留在发件箱，重连后原样重发，网关按消息 ID 去重；
  * - 应用层心跳：20 秒无任何数据就发探测，45 秒无响应主动断开重连，识别丢包造成的半开连接。
@@ -51,18 +57,21 @@ export class GatewayClient extends EventEmitter {
   private hostPort: number | undefined;
   /** 回连数据流：编号（32 位十六进制）→ 本机 sshd 连接 */
   private readonly streams = new Map<string, Socket>();
+  /** 只信任 Let's Encrypt 的根证书；Node 默认的主机名校验会核对证书里的 IP 与 Key 里的地址一致。 */
+  private readonly target: RaceTarget;
+  private readonly agent: RaceAgent;
+  /** 放弃正在建立的主连接 */
+  private cancelConnect: (() => void) | undefined;
 
   constructor(
     readonly ticket: Ticket,
     /** 受信根证书（测试时换成测试根证书） */
-    private readonly roots: string[] = LETSENCRYPT_ROOTS,
+    roots: string[] = LETSENCRYPT_ROOTS,
   ) {
     super();
-  }
-
-  /** 只信任 Let's Encrypt 的根证书；Node 默认的主机名校验会核对证书里的 IP 与 Key 里的地址一致。 */
-  private tls(): Pick<RequestOptions, 'ca' | 'rejectUnauthorized'> {
-    return { ca: this.roots, rejectUnauthorized: true };
+    const url = new URL(ticket.origin);
+    this.target = { host: url.hostname, port: Number(url.port) || 443, ca: roots };
+    this.agent = new RaceAgent(this.target);
   }
 
   state(): ConnState {
@@ -98,7 +107,7 @@ export class GatewayClient extends EventEmitter {
         this.ticket.origin + path,
         {
           method,
-          ...this.tls(),
+          agent: this.agent,
           headers: {
             authorization: 'Bearer ' + this.ticket.secret,
             // 网关 0.21.0 起压缩较大的响应（对话记录一页常有几百 KB）
@@ -145,7 +154,7 @@ export class GatewayClient extends EventEmitter {
     return new Promise<T>((resolve, reject) => {
       const req = httpsRequest(
         this.ticket.origin + path,
-        { method: 'POST', ...this.tls(), headers: { authorization: 'Bearer ' + this.ticket.secret, 'content-type': 'application/octet-stream', 'content-length': data.length }, timeout: timeoutMs },
+        { method: 'POST', agent: this.agent, headers: { authorization: 'Bearer ' + this.ticket.secret, 'content-type': 'application/octet-stream', 'content-length': data.length }, timeout: timeoutMs },
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (c: Buffer) => chunks.push(c));
@@ -183,6 +192,8 @@ export class GatewayClient extends EventEmitter {
 
   /** 丢弃当前连接且不触发重连（先摘掉监听，免得旧连接的 close 再安排一次重连）。 */
   private dropSocket() {
+    this.cancelConnect?.();
+    this.cancelConnect = undefined;
     const ws = this.ws;
     if (!ws) return;
     this.ws = undefined;
@@ -246,13 +257,20 @@ export class GatewayClient extends EventEmitter {
 
   private connect() {
     if (!this.running) return;
+    if (this.status === 'reconnecting') this.agent.dropIdle();
     this.setStatus(this.attempts === 0 && this.status !== 'reconnecting' ? 'connecting' : 'reconnecting', this.lastError);
     clearTimeout(this.retryTimer);
     this.dropSocket(); // 任何时候本机只保留一条连接
     const ws = new WebSocket(this.ticket.origin.replace(/^https/, 'wss') + '/v1/ws', {
       headers: { authorization: 'Bearer ' + this.ticket.secret },
-      handshakeTimeout: 15_000,
-      ...this.tls(),
+      handshakeTimeout: HANDSHAKE_MS,
+      createConnection: ((_options: unknown, done: (error: Error | null, socket?: Socket) => void) => {
+        this.cancelConnect = raceTls(this.target, (error, socket) => {
+          this.cancelConnect = undefined;
+          socket?.setTimeout(HANDSHAKE_MS); // 只管握手阶段，连上后 ws 会取消它
+          done(error, socket);
+        });
+      }) as unknown as WebSocket.ClientOptions['createConnection'],
     });
     this.ws = ws;
     let opened = false;
@@ -278,6 +296,10 @@ export class GatewayClient extends EventEmitter {
         // Key 被撤销或无效：重试没有意义。
         this.running = false;
         this.setStatus('disconnected', 'Key 无效或已被撤销');
+      } else {
+        // 别的应答（网关正在重启等）：关掉这条，照常重连
+        this.lastError = `网关暂时无法连接（${res.statusCode}）`;
+        ws.terminate();
       }
     });
     ws.on('error', (error) => (this.lastError = error.message));
@@ -366,7 +388,7 @@ export class GatewayClient extends EventEmitter {
     local.on('connect', () => this.raw({ type: 'cf.tunnel.ready', streamId }));
     local.on('data', (chunk: Buffer) => {
       if (ws.readyState !== WebSocket.OPEN) return local.destroy();
-      ws.send(Buffer.concat([id, chunk]), { binary: true });
+      ws.send(Buffer.concat([id, chunk]), { binary: true, compress: false }); // 已加密的 SSH 数据，压不动
       // 背压：主连接积压太多时暂停读取，降下来再继续
       if (ws.bufferedAmount > 4 * 1024 * 1024) {
         local.pause();

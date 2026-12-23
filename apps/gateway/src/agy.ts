@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, extname, join } from 'node:path';
@@ -103,10 +103,24 @@ export const childEnv = (): NodeJS.ProcessEnv => ({
   PATH: [join(homedir(), '.local', 'bin'), process.env.PATH ?? ''].filter(Boolean).join(delimiter),
 });
 
+/**
+ * 整机内存不足时让系统优先结束这个进程，保住网关本身（网关服务不设内存上限）。它之后启动的子进程会继承这个设置。
+ * 调高自己名下进程的 oom_score_adj 不需要特权；只有 Linux 有这个文件，写不了就算了。
+ */
+function preferOomKill(pid: number | undefined) {
+  if (!pid || process.platform !== 'linux') return;
+  try {
+    writeFileSync(`/proc/${pid}/oom_score_adj`, '500');
+  } catch {
+    /* 进程已退出或系统不允许 */
+  }
+}
+
 /** 启动真正的 `agy acp`：跳过所有审批（与 Codex、Claude 的"完全放行"一致），不发遥测。 */
 export function spawnAgy(bin: string): AcpLauncher {
   return (h) => {
     const child = spawn(bin, ['acp', '--disable-telemetry', '--dangerously-skip-permissions'], { cwd: homedir(), stdio: ['pipe', 'pipe', 'pipe'], env: childEnv() });
+    preferOomKill(child.pid);
     let buffer = '';
     let stderr = '';
     child.stdout.setEncoding('utf8');
