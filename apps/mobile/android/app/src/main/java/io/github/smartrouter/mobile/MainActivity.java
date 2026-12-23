@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+import android.webkit.JsPromptResult;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebViewRenderProcess;
 import android.webkit.WebViewRenderProcessClient;
@@ -89,7 +90,8 @@ public class MainActivity extends Activity {
     s.setAllowContentAccess(false);
     s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     s.setTextZoom(100);
-    web.addJavascriptInterface(new NativeBridge(this, web), "SRNative");
+    NativeBridge bridge = new NativeBridge(this, web);
+    web.addJavascriptInterface(bridge, "SRNative");
 
     web.setWebViewClient(new WebViewClient() {
       @Override
@@ -137,6 +139,16 @@ public class MainActivity extends Activity {
     });
 
     web.setWebChromeClient(new WebChromeClient() {
+      // 原生接口的备用通道（见 NativeBridge.prompt）：只认本应用自己的页面，不弹窗
+      @Override
+      public boolean onJsPrompt(WebView view, String url, String message, String mode, JsPromptResult result) {
+        if (mode == null || !mode.startsWith("srnative:") || url == null || !HOST.equals(Uri.parse(url).getHost())) return super.onJsPrompt(view, url, message, mode, result);
+        String reply = bridge.prompt(message, mode);
+        if (reply == null) result.cancel();
+        else result.confirm(reply);
+        return true;
+      }
+
       // 页面里点"添加附件"（<input type=file>）：交给系统文件选择器
       @Override
       public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {

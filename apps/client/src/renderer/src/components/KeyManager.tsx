@@ -81,7 +81,8 @@ export function KeyManager({ open, conn, onClose }: { open: boolean; conn: ConnS
   const [busy, setBusy] = useState(false);
   const switchKey = useSwitchKey(conn);
 
-  const load = () => void loadKeys().then(setList, () => undefined);
+  // 读不出来要说明原因，否则看着像 Key 丢了
+  const load = () => void loadKeys().then(setList, (e) => message.error(`读取已保存的 Key 失败：${cleanError(e)}`));
   useEffect(() => {
     if (open) load();
   }, [open, conn.keyId]);

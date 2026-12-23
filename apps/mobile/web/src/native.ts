@@ -10,8 +10,8 @@ interface NativeInterface {
   wsSend(id: string, text: string): void;
   wsClose(id: string, code: number, reason: string): void;
   /** 卡死诊断（1.10 起）：每秒报到一次、页面报错 */
-  beat?(stage: string): void;
-  report?(message: string): void;
+  beat(stage: string): void;
+  report(message: string): void;
 }
 
 declare global {
@@ -24,10 +24,35 @@ declare global {
   }
 }
 
-const native = (): NativeInterface => {
-  if (!window.SRNative) throw new Error('原生层不可用');
-  return window.SRNative;
-};
+/**
+ * 备用通道：部分鸿蒙手机的浏览器内核有时没把 SRNative 的方法挂上（对象在、方法是 undefined）。
+ * 这时改用 window.prompt 传给原生层（MainActivity.onJsPrompt 拦下，不会弹窗），同步返回结果。
+ * 浏览器会截断太长的 prompt 文字，所以分段发；只发 ASCII，免得分段切坏字符。
+ */
+const PART = 8000;
+let fallbackReported = false;
+function viaPrompt(method: string, args: unknown[]): string {
+  const text = JSON.stringify({ method, args }).replace(/[\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  let reply: string | null = null;
+  for (let at = 0; at < text.length; at += PART) {
+    const last = at + PART >= text.length;
+    reply = window.prompt(text.slice(at, at + PART), `srnative:${at === 0 ? 'first' : 'next'}:${last ? 'last' : 'more'}`);
+    if (reply === null) throw new Error('原生层不可用，请关闭 App 后重新打开');
+  }
+  return reply ?? '';
+}
+
+/** 调用原生方法：每次都看一眼方法在不在，不在就走备用通道。 */
+function invoke(method: keyof NativeInterface, ...args: (string | number)[]): string {
+  const bridge = window.SRNative as unknown as Record<string, ((...a: (string | number)[]) => string) | undefined> | undefined;
+  // 必须以 bridge.方法() 的形式调用，取出来再调会被浏览器拒绝
+  if (typeof bridge?.[method] === 'function') return bridge[method]!(...args);
+  if (!fallbackReported) {
+    fallbackReported = true;
+    viaPrompt('report', [`原生接口${bridge ? `缺少方法 ${method}` : '不存在'}，已改用备用通道`]);
+  }
+  return viaPrompt(method, args);
+}
 
 let counter = 0;
 const nextId = () => `${Date.now().toString(36)}-${(counter++).toString(36)}`;
@@ -72,9 +97,9 @@ let stage = '脚本开始运行';
 let lastTap = '无';
 const beat = () => {
   try {
-    window.SRNative?.beat?.(`${stage}；最近点按：${lastTap}`);
+    invoke('beat', `${stage}；最近点按：${lastTap}`);
   } catch {
-    /* 原生层没有这个方法（旧版） */
+    /* 诊断用，失败不影响使用 */
   }
 };
 export function markStage(s: string) {
@@ -83,7 +108,7 @@ export function markStage(s: string) {
 }
 const reportError = (message: string) => {
   try {
-    window.SRNative?.report?.(message);
+    invoke('report', message);
   } catch {
     /* 同上 */
   }
@@ -111,7 +136,7 @@ document.addEventListener(
 export const keepsAliveInBackground = true;
 
 export function call<T = unknown>(op: string, args: Record<string, unknown> = {}): T {
-  const reply = JSON.parse(native().call(JSON.stringify({ op, ...args }))) as { ok: boolean; value?: T; error?: string };
+  const reply = JSON.parse(invoke('call', JSON.stringify({ op, ...args }))) as { ok: boolean; value?: T; error?: string };
   if (!reply.ok) throw new Error(reply.error || op + ' 失败');
   return reply.value as T;
 }
@@ -137,7 +162,7 @@ export function request(t: Endpoint, req: { method: string; path: string; body?:
     }, (req.timeoutMs ?? 20_000) + 10_000);
     const done = <A extends unknown[]>(f: (...a: A) => void) => (...a: A) => (clearTimeout(guard), f(...a));
     pending.set(id, { resolve: done(resolve), reject: done(reject) });
-    native().request(id, JSON.stringify({ ...t, ...req }));
+    invoke('request', id, JSON.stringify({ ...t, ...req }));
   }).then((text) => JSON.parse(text) as HttpReply);
 }
 
@@ -145,11 +170,11 @@ export function request(t: Endpoint, req: { method: string; path: string; body?:
 export function openSocket(t: Endpoint, path: string, handlers: NativeSocketHandlers) {
   const id = nextId();
   sockets.set(id, handlers);
-  native().wsOpen(id, JSON.stringify({ ...t, path }));
+  invoke('wsOpen', id, JSON.stringify({ ...t, path }));
   return {
-    send: (text: string) => native().wsSend(id, text),
+    send: (text: string) => void invoke('wsSend', id, text),
     close: (code = 1000, reason = '') => {
-      native().wsClose(id, code, reason);
+      invoke('wsClose', id, code, reason);
       sockets.delete(id);
     },
   };

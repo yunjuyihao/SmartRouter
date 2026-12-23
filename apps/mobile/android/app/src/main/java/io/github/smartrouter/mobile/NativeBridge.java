@@ -24,6 +24,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -126,6 +127,52 @@ final class NativeBridge {
       return reply(false, null, e.getMessage() == null ? e.toString() : e.getMessage());
     } finally {
       Diag.inflightOp = null;
+    }
+  }
+
+  private final StringBuilder promptText = new StringBuilder();
+
+  /**
+   * 备用通道：部分鸿蒙手机的浏览器内核有时没把 SRNative 的方法挂上，页面改用 window.prompt 传过来（见 native.ts 的 viaPrompt）。
+   * mode 是 "srnative:first|next:last|more"，内容分段到齐后执行。只在主线程调用。
+   */
+  String prompt(String text, String mode) {
+    if (mode.startsWith("srnative:first:")) promptText.setLength(0);
+    promptText.append(text);
+    if (!mode.endsWith(":last")) return "";
+    String json = promptText.toString();
+    promptText.setLength(0);
+    promptText.trimToSize();
+    try {
+      JSONObject o = new JSONObject(json);
+      JSONArray a = o.getJSONArray("args");
+      switch (o.getString("method")) {
+        case "call":
+          return call(a.getString(0));
+        case "request":
+          request(a.getString(0), a.getString(1));
+          return "";
+        case "wsOpen":
+          wsOpen(a.getString(0), a.getString(1));
+          return "";
+        case "wsSend":
+          wsSend(a.getString(0), a.getString(1));
+          return "";
+        case "wsClose":
+          wsClose(a.getString(0), a.getInt(1), a.getString(2));
+          return "";
+        case "beat":
+          beat(a.getString(0));
+          return "";
+        case "report":
+          report(a.getString(0));
+          return "";
+        default:
+          return null;
+      }
+    } catch (Exception e) {
+      Diag.error("备用通道出错：" + e);
+      return null;
     }
   }
 
