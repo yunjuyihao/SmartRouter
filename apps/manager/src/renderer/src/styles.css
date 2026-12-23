@@ -30,6 +30,9 @@ body { background: #f5f5f7; font-family: -apple-system, "Segoe UI", "Microsoft Y
 .metric { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; cursor: default; }
 .metric-label { color: #999; font-size: 12px; }
 .metric-value { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+.load-text { display: inline-flex; flex-wrap: wrap; gap: 0 10px; font-variant-numeric: tabular-nums; }
+.load-text .bad { color: #d4380d; }
+.load-text .warn { color: #d48806; }
 .metric .bad { color: #d4380d; }
 .metric .warn { color: #d48806; }
 .metric-sub { color: #999; font-size: 12px; }

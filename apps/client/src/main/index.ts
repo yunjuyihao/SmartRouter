@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, powerMonitor, shell } from 'electron';
-import type { Attachment, ConnState, Interjection, RunningSession, ScheduledMessage, SearchResult, HistoryPage, HostControlState, Me, ModelOption, PermissionAnswer, Project, Provider, ProviderOption, QuotaView, SendOptions, SessionSummary, UsageSummary } from '../shared/types';
+import type { Attachment, ConnState, Interjection, RunningReply, ScheduledMessage, SearchResult, HistoryPage, HostControlState, Me, ModelOption, PermissionAnswer, Project, Provider, ProviderOption, QuotaView, SendOptions, SessionSummary, UsageSummary } from '../shared/types';
+import { runningList } from '../shared/types';
 import { diagLog, diagPath, diagStartup, watchWindow } from './diag';
 import { GatewayClient, GatewayHttpError } from './gateway';
 import { HostBridge } from './hostbridge';
@@ -357,7 +358,7 @@ async function start() {
   handle('chat:send', (sessionId: string, content: string, options: SendOptions) => requireClient().send(sessionId, content, options));
   ipcMain.on('chat:abort', (_e, sessionId: string) => client?.abort(sessionId));
   ipcMain.on('chat:stopTask', (_e, sessionId: string, taskId: string) => client?.stopTask(String(sessionId), String(taskId)));
-  handle('api:running', async () => (await requireClient().http<{ running: RunningSession[] }>('GET', '/v1/running')).running);
+  handle('api:running', async () => runningList(await requireClient().http<RunningReply>('GET', '/v1/running')));
   handle('chat:sendNow', (sessionId: string, content: string, options: SendOptions) => requireClient().sendNow(sessionId, content, options));
   handle('chat:interject', (sessionId: string, content: string) => requireClient().interject(sessionId, String(content).slice(0, 20_000)));
   handle('api:scheduled', async (sessionId?: string) =>

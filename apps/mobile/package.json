@@ -1,7 +1,7 @@
 {
   "name": "@claudefans/mobile",
   "productName": "SmartRouter",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "private": true,
   "description": "SmartRouter 手机客户端：安卓版与 iPhone 网页版，界面复用电脑客户端",
   "license": "AGPL-3.0-only",

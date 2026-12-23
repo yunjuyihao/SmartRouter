@@ -34,7 +34,8 @@ def main():
         value = reply['value']
         # quota：网关缓存的最近一次额度（只读缓存，不会触发查询）
         # byProvider：Claude、Codex 各自的运行/排队数（网关 0.28.0 起，并发名额分开算）
-        print(json.dumps({'installed': True, 'active': int(value['active']), 'queued': int(value['queued']), 'limits': value.get('limits'), 'byProvider': value.get('byProvider'), 'quota': value.get('quota')}))
+        # memoryWaiting：有并发名额、在等内存降下来的排队数（网关 0.43.0 起）
+        print(json.dumps({'installed': True, 'active': int(value['active']), 'queued': int(value['queued']), 'limits': value.get('limits'), 'byProvider': value.get('byProvider'), 'memoryWaiting': value.get('memoryWaiting'), 'quota': value.get('quota')}))
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(json.dumps({'installed': True, 'error': '网关管理通道没有响应：' + str(error)[:200]}))
 

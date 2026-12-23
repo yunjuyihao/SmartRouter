@@ -7,7 +7,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, resolve as resolvePath } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
-import { Admission, poolOf } from './admission.js';
+import { Admission, poolOf, type MemoryUse } from './admission.js';
+import { systemMemory } from './memory.js';
 import { ChatHub, FORBIDDEN_OPTIONS } from './chat.js';
 import { hostGuidance, serverGuidance } from './hostssh.js';
 import { Interjections } from './interject.js';
@@ -54,6 +55,8 @@ export interface GatewayConfig {
   sshDir?: string;
   /** Claude Code 对话记录目录，默认 ~/.claude/projects（用于用量统计） */
   claudeProjectsDir?: string;
+  /** 仅测试：替代读取整机内存占用 */
+  memory?: () => MemoryUse | undefined;
   /** 客户端全部掉线多久后停止该 Key 的任务（毫秒），默认 45 秒 */
   offlineStopMs?: number;
   /** Claude Code 用户设置文件（登记插话钩子），默认 ~/.claude/settings.json */
@@ -335,7 +338,7 @@ export class Gateway {
       const s = this.agy.get(sessionId);
       return s ? { path: s.projectPath, provider: 'agy' } : undefined;
     });
-    this.admission = new Admission(() => this.state.limits);
+    this.admission = new Admission(() => this.state.limits, config.memory ?? systemMemory);
     this.hostSsh = new HostSsh(config.sshDir);
     this.usage = new UsageIndex(config.claudeProjectsDir);
     this.codexUsage = new CodexUsageIndex(config.codexSessionsDir ?? join(config.codexHome ?? join(homedir(), '.codex'), 'sessions'));
@@ -501,7 +504,7 @@ export class Gateway {
 
     if (method === 'GET' && path === '/v1/me') {
       const snap = this.admission.snapshot();
-      return json(res, 200, { keyId: key.id, note: key.note, providers: providersOf(key), limits: snap.limits, server: { active: snap.active, queued: snap.queued }, mine: snap.perKey[key.id] ?? { active: 0, queued: 0 } });
+      return json(res, 200, { keyId: key.id, note: key.note, providers: providersOf(key), limits: snap.limits, server: { active: snap.active, queued: snap.queued }, byProvider: snap.byProvider, mine: snap.perKey[key.id] ?? { active: 0, queued: 0 } });
     }
     const withFolder = <P extends { path: string }>(p: P) => ({ ...p, localFolder: this.state.folderOf(key.id, p.path) ?? null });
     // 项目里的 Antigravity 对话（网关自己记录）与 CloudCLI 的对话合在一起，按最近活动排序
@@ -679,7 +682,10 @@ export class Gateway {
       for (const r of this.agy.running()) {
         if (r.keyId === key.id || (await own.ownsSession(key, r.sessionId))) out.push({ sessionId: r.sessionId, projectId: await projectOf(r.sessionId), background: false, tasks: [] });
       }
-      return json(res, 200, { running: out });
+      // 排队中的对话单独列（0.43.0 起）：旧客户端不认识，不会把它当成正在运行
+      const queued: Array<{ sessionId: string; projectId?: string }> = [];
+      for (const sessionId of this.admission.queuedSessions(key.id)) queued.push({ sessionId, projectId: await projectOf(sessionId) });
+      return json(res, 200, { running: out, queued });
     }
     if (method === 'GET' && path === '/v1/scheduled') {
       // 全部待发送的定时消息，只保留这把 Key 自己的对话
@@ -973,7 +979,10 @@ export class Gateway {
     } catch (error) {
       log('登记插话钩子失败：' + (error as Error).message);
     }
-    this.reconcileTimer = setInterval(() => void this.reconcile(), 4_000);
+    this.reconcileTimer = setInterval(() => {
+      this.admission.recheck();
+      void this.reconcile();
+    }, 4_000);
     // 附件三天后自动删除：启动时清一次，之后每小时一次
     const sweep = () => {
       try {

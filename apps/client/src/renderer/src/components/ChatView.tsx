@@ -1,7 +1,7 @@
-import { ArrowUpOutlined, BulbOutlined, CameraOutlined, CloseOutlined, CompressOutlined, EyeInvisibleOutlined, ThunderboltOutlined, FileOutlined, FolderOpenOutlined, LoadingOutlined, PaperClipOutlined, PauseOutlined, PictureOutlined, ToolOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, BulbOutlined, CameraOutlined, ClockCircleOutlined, CloseOutlined, CompressOutlined, EyeInvisibleOutlined, ThunderboltOutlined, FileOutlined, FolderOpenOutlined, LoadingOutlined, PaperClipOutlined, PauseOutlined, PictureOutlined, ToolOutlined } from '@ant-design/icons';
 import { Alert, App as AntApp, Button, Input, Select, Spin } from 'antd';
 import { memo, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { addUserMessage, applyFrame, emptyChat, fromHistory, keepPending, mergeInterjections, mergeTail, prependOlder, type ChatItem, type ChatState, type UserAttachment } from '@shared/chat';
+import { addUserMessage, applyFrame, emptyChat, fromHistory, keepPending, mergeInterjections, mergeTail, prependOlder, queueText, type ChatItem, type ChatState, type UserAttachment } from '@shared/chat';
 import type { AppSettings, Attachment, ConnState, Frame, Interjection, ModelOption, Project, Provider, SendOptions } from '@shared/types';
 import { CopyMenu } from '../rich/CopyMenu';
 import { AttachmentThumb, rememberThumb } from './AttachmentThumb';
@@ -165,14 +165,19 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
     map.set(id, { text, attachments: files });
     if (map.size > 30) map.delete(map.keys().next().value!);
   };
-  const restore = (id: string) => {
-    const sent = outgoing.current.get(id);
+  /** 已放回输入框的（取消通知可能来两次：当时一次、重连后又一次） */
+  const restored = useRef(new Set<string>());
+  /** frame：网关带回的排队消息内容，切换过对话、本机已不记得时用它 */
+  const restore = (id: string, note = '这条消息没有发出去，已放回输入框', frame?: Frame) => {
+    if (restored.current.has(id)) return;
+    const sent = outgoing.current.get(id) ?? (typeof frame?.content === 'string' ? { text: frame.content, attachments: (Array.isArray(frame.attachments) ? frame.attachments : []) as Pending[] } : undefined);
     if (!sent) return;
+    restored.current.add(id);
     outgoing.current.delete(id);
     if (!sent.text && !sent.attachments.length) return;
     setDraft((d) => (d.trim() ? `${sent.text}\n\n${d}` : sent.text));
     if (sent.attachments.length) setAttachments((list) => [...sent.attachments, ...list]);
-    message.warning('这条消息没有发出去，已放回输入框');
+    message.warning(note);
   };
 
   /** 后台任务以网关（CloudCLI 的运行列表）为准校准；实时变化由 task_status 事件推送。 */
@@ -239,6 +244,9 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
       if (frame.sessionId === sessionId || (frame.sessionId == null && frame.kind === 'protocol_error')) dispatch({ type: 'frame', frame });
       // 派发后 CloudCLI 仍可能以"已有一轮在运行"拒绝，所以派发了也先记着（只留最近 30 条）
       if (frame.kind === 'protocol_error' && typeof frame.clientMessageId === 'string') restore(frame.clientMessageId);
+      if (frame.kind === 'cf_canceled' && frame.sessionId === sessionId && frame.restore === true && typeof frame.clientMessageId === 'string') {
+        restore(frame.clientMessageId, frame.reason ? `排队已取消（${String(frame.reason)}），消息已放回输入框` : '已取消排队，消息已放回输入框', frame);
+      }
     });
     cf.chat.watch(sessionId);
     void loadHistory();
@@ -428,6 +436,9 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
     }
   };
 
+  /** 上一条消息还在排队、没有开始 */
+  const queued = state.queuePosition != null;
+
   /** 立即发送：先停下 Claude 正在做的事（这一轮和后台任务），确认停了再发这条消息。 */
   const sendNow = async () => {
     const text = draft.trim();
@@ -453,8 +464,9 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
   };
 
   const send = async () => {
+    if (queued) return void message.info('上一条还在排队，开始后才能再发；想改内容可以先点“取消排队”');
     // Claude 还在工作（包括这一轮结束后只剩后台任务）：作为插话送达，不打断任何任务
-    if (state.running || state.queuePosition != null || state.background.length > 0) return interject();
+    if (state.running || state.background.length > 0) return interject();
     const text = draft.trim();
     if ((!text && !attachments.length) || !ready || uploading) return;
     const plain = ({ path, name, size, mimeType }: Pending) => ({ path, name, size, mimeType });
@@ -566,6 +578,13 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
               <i />
             </div>
           )}
+          {queued && (
+            <div className="queue-notice" role="status">
+              <ClockCircleOutlined />
+              <span className="qn-text">{queueText(state)}</span>
+              <Button size="small" disabled={!online} onClick={() => cf.chat.abort(sessionId)}>取消排队</Button>
+            </div>
+          )}
           {state.permissions.map((p) => (
             <PermissionCard key={p.requestId} permission={p} disabled={!online} />
           ))}
@@ -636,7 +655,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
               onChange={(e) => setDraft(e.target.value)}
               autoSize={{ minRows: 1, maxRows: 10 }}
               disabled={!ready}
-              placeholder={!ready ? '请先选择本机文件夹' : !online ? '未连接服务器（断线期间发送的消息会在重连后自动送出）' : state.running || state.queuePosition != null ? '正在工作：输入补充信息，发送后会在下一步时看到（插话）' : busy ? '后台任务运行中：发送的内容会作为插话，等接着工作时送到，不会打断任务' : '发消息…'}
+              placeholder={!ready ? '请先选择本机文件夹' : !online ? '未连接服务器（断线期间发送的消息会在重连后自动送出）' : queued ? '排队中，轮到后自动开始；可以先写好下一条，开始后再发' : state.running ? '正在工作：输入补充信息，发送后会在下一步时看到（插话）' : busy ? '后台任务运行中：发送的内容会作为插话，等接着工作时送到，不会打断任务' : '发消息…'}
               onKeyDown={(e) => {
                 // 手机软键盘：回车就是换行，用发送按钮发送
                 if (e.nativeEvent.isComposing || mobile) return;
@@ -685,7 +704,11 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
               {!mobile && selects}
               <span style={{ flex: 1 }} />
               {usage?.total ? <UsageRing used={usage.used ?? 0} limit={usage.total} onCompact={codex || busy || !ready || !online ? undefined : compact} note={codex ? 'Codex 会在上下文快满时自动压缩' : agy ? '到 300k 时会自动压缩' : undefined} /> : null}
-              {busy ? (
+              {queued ? (
+                <IconTip title="取消排队，消息放回输入框">
+                  <Button className="send-btn" danger type="primary" icon={<PauseOutlined />} onClick={() => cf.chat.abort(sessionId)} disabled={!online} />
+                </IconTip>
+              ) : busy ? (
                 <>
                   <IconTip title="插话：把补充信息交给正在进行的工作，不打断它">
                     <Button className="send-btn" icon={<ArrowUpOutlined />} onClick={() => void interject()} disabled={!draft.trim() || !ready} />
@@ -696,7 +719,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
                   <IconTip title="停止">
                     <Button className="send-btn" danger type="primary" icon={<PauseOutlined />} onClick={() => {
                       // 只剩后台任务时没有"正在运行的一轮"可停：逐个停止后台任务
-                      if (state.running || state.queuePosition != null) cf.chat.abort(sessionId);
+                      if (state.running) cf.chat.abort(sessionId);
                       else stopBackground();
                     }} disabled={!online} />
                   </IconTip>
@@ -706,12 +729,9 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
               )}
             </div>
           </div>
-          {mobile ? (
-            state.queuePosition != null && <div className="composer-hint">排队中：第 {state.queuePosition} 位</div>
-          ) : (
+          {!mobile && (
             <div className="composer-hint">
-              {state.queuePosition != null ? `排队中：第 ${state.queuePosition} 位 · ` : ''}
-              {busy ? `${shortcuts.send} 插话 · ` : `${shortcuts.send} 发送 · `}
+              {queued ? '' : busy ? `${shortcuts.send} 插话 · ` : `${shortcuts.send} 发送 · `}
               {shortcuts.newline} 换行
             </div>
           )}

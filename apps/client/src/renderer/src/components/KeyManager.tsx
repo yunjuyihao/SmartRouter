@@ -47,7 +47,7 @@ async function confirmLeave(modal: ModalApi, conn: ConnState, target: string): P
   return new Promise((resolve) =>
     modal.confirm({
       title: `切换到“${target}”？`,
-      content: `当前 Key 还有 ${running.length} 个对话在运行。切换后约 45 秒，网关会停止这些任务（45 秒内切回来不受影响）。`,
+      content: `当前 Key 还有 ${running.length} 个对话在运行或排队。切换后约 45 秒，网关会停止这些任务（45 秒内切回来不受影响）。`,
       okText: '仍然切换',
       okButtonProps: { danger: true },
       onOk: () => resolve(true),

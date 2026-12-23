@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addUserMessage, applyFrame, emptyChat, fromHistory, keepPending, mergeInterjections, mergeTail, prependOlder } from '../src/shared/chat';
+import { queueText, addUserMessage, applyFrame, emptyChat, fromHistory, keepPending, mergeInterjections, mergeTail, prependOlder } from '../src/shared/chat';
 
 describe('chat reducer', () => {
   it('streams deltas then settles on the final text', () => {
@@ -86,8 +86,32 @@ describe('chat reducer', () => {
   it('shows queue position and clears it on dispatch', () => {
     let s = applyFrame(emptyChat(), { kind: 'cf_queued', position: 2 });
     expect(s.queuePosition).toBe(2);
+    expect(queueText(s)).toBe('排队第 2 位，轮到后自动开始'); // 旧网关不说原因
+    s = applyFrame(s, { kind: 'cf_queued', position: 1, reason: 'memory', provider: 'claude', active: 2, max: 4 });
+    expect(queueText(s)).toContain('内存紧张');
+    s = applyFrame(s, { kind: 'cf_queued', position: 3, reason: 'server', provider: 'codex', active: 4, max: 4 });
+    expect(queueText(s)).toBe('服务器 Codex 已满（4/4），排队第 3 位，轮到后自动开始');
+    s = applyFrame(s, { kind: 'cf_queued', position: 1, reason: 'key', provider: 'agy', active: 1, max: 1 });
+    expect(queueText(s)).toContain('你已有 1 个 Antigravity 对话在运行');
     s = applyFrame(s, { kind: 'cf_dispatched' });
     expect(s.queuePosition).toBeNull();
+  });
+
+  it('restores the queued message bubble once and removes it when the queue is canceled', () => {
+    const frame = { kind: 'cf_queued', position: 1, clientMessageId: 'q', content: '你好', attachments: [{ kind: 'image', name: 'a.png', path: '/x/a.png' }] };
+    // 切回来：对话是空的，由网关带来
+    let s = applyFrame(emptyChat(), frame);
+    s = applyFrame(s, { ...frame, position: 2 });
+    expect(s.items).toMatchObject([{ type: 'user', text: '你好', pending: true, attachments: [{ kind: 'image', path: '/x/a.png' }] }]);
+    expect(s.running).toBe(false);
+    expect(addUserMessage(s, '你好', 'q').items).toHaveLength(1);
+    expect(applyFrame(s, { kind: 'cf_canceled', clientMessageId: 'q', restore: false })).toMatchObject({ items: [], queuePosition: null });
+    // 断线期间已经开始：去掉排队提示并重读记录；本来就没在排的不受影响
+    expect(applyFrame(s, { kind: 'cf_not_queued' })).toMatchObject({ queuePosition: null, needsReload: true });
+    const idle = addUserMessage(emptyChat(), 'hi', 'n');
+    expect(applyFrame(idle, { kind: 'cf_not_queued' })).toEqual(idle);
+    // 插话改作下一条消息：认领已有的气泡，不重复
+    expect(applyFrame(idle, { kind: 'cf_queued', position: 1, clientMessageId: 'other', content: 'hi' }).items).toHaveLength(1);
   });
 
   it('maps history with embedded tool results', () => {

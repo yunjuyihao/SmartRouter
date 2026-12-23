@@ -123,6 +123,7 @@ body {
 .project-row .chevron { font-size: 10px; color: var(--sb-text-3); transition: transform 0.2s ease; }
 .project-row .chevron.open { transform: rotate(90deg); }
 .session-row .session-working { flex: none; font-size: 12px; color: var(--sb-text-3); margin: 0 4px 0 6px; }
+.session-row .session-queued { color: #d9a441; }
 .session-row .session-done { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #6a9f5b; margin: 0 6px 0 8px; }
 .session-row { padding-left: 28px; font-size: 13px; }
 .row.active { background: var(--sb-active); color: var(--sb-text); }
@@ -248,6 +249,9 @@ body {
 .composer-tools .ant-select-selector { border-radius: 8px !important; }
 .send-btn { border-radius: 10px !important; width: 34px; height: 34px; display: inline-flex !important; align-items: center; justify-content: center; transition: transform 0.12s ease; }
 .send-btn:active { transform: scale(0.94); }
+.queue-notice { display: flex; align-items: center; gap: 10px; margin: 12px 0; padding: 10px 14px; border: 1px solid rgba(217, 164, 65, 0.45); border-radius: 12px; background: rgba(217, 164, 65, 0.12); font-size: 14px; }
+.queue-notice > .anticon { flex: none; font-size: 16px; color: #d9a441; }
+.queue-notice .qn-text { flex: 1; min-width: 0; }
 .composer-hint { text-align: center; font-size: 11px; color: var(--text-3); margin-top: 8px; }
 
 .empty-hint { color: var(--text-3); text-align: center; margin-top: 22vh; animation: fade 0.4s ease; }
@@ -309,6 +313,9 @@ body {
 /* 今日用量：一行，图标 + 钱 */
 .today-usage { display: flex; align-items: center; gap: 14px; width: 100%; margin: 0; padding: 1px 0; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 12px; font-weight: 600; color: var(--sb-text-2); text-align: left; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color 0.15s ease; }
 .today-usage:hover { background: var(--sb-hover); }
+.server-load { display: flex; align-items: center; gap: 14px; padding: 1px 0; font-size: 12px; color: var(--sb-text-2); font-variant-numeric: tabular-nums; }
+.server-load .full { color: #d9a441; }
+.server-load .sl-label { font-size: 11px; color: var(--text-3); }
 .tu-item { display: inline-flex; align-items: center; gap: 8px; }
 .tu-item .provider-icon { width: 12px; }
 .quota-bar { height: 5px; border-radius: 3px; background: var(--hover); overflow: hidden; }

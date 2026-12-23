@@ -40,7 +40,7 @@ export interface ServerView {
   /** Antigravity 额度（网关 0.35.0 起，和 Claude 额度一起刷新）：按模型分组，各有 5 小时与每周两个窗口；服务器上没有 agy 时为空 */
   agyQuota: Observed<{ groups: AgyQuotaGroup[] }>;
   /** SmartRouter 网关当前运行/排队数（每 10 秒） */
-  gateway: Observed<{ installed: boolean; active?: number; queued?: number; limits?: GatewayLimits; byProvider?: GatewayLoadByProvider; error?: string }>;
+  gateway: Observed<{ installed: boolean; active?: number; queued?: number; limits?: GatewayLimits; byProvider?: GatewayLoadByProvider; memoryWaiting?: number | null; error?: string }>;
 }
 
 export interface NewServerInput {
@@ -72,6 +72,8 @@ export interface GatewayLimits {
   /** Antigravity 对话：单 Key 同时运行数（网关 0.35.0 起） */
   agyPerKey?: number;
   queue: number;
+  /** 内存保护：整机内存占用到这个百分比后新消息先排队，0 = 关闭（网关 0.43.0 起） */
+  memoryPercent?: number;
 }
 
 export interface AgyQuotaGroup {
@@ -125,7 +127,7 @@ export interface GatewayStatusView {
   origin?: string;
   port?: number;
   needsUpdate: boolean;
-  runtime?: { active: number; queued: number; limits: GatewayLimits; perKey?: Record<string, KeyRuntime> };
+  runtime?: { active: number; queued: number; limits: GatewayLimits; byProvider?: GatewayLoadByProvider; memoryWaiting?: number; perKey?: Record<string, KeyRuntime> };
   /** 网关证书（0.18.0 起由 Let's Encrypt 签发，自动续期） */
   tls?: { state: 'ok' | 'pending' | 'error'; notAfter?: string; error?: string };
   keys?: GatewayKeyView[];

@@ -39,12 +39,33 @@ export interface BackgroundTask {
   workflowName?: string;
 }
 
+/** key = 自己的名额用完；server = 整台服务器这一类满了；memory = 服务器内存紧张 */
+export interface QueueInfo {
+  reason: 'key' | 'server' | 'memory';
+  provider: string;
+  active: number;
+  max: number;
+}
+
+/** 排队提示：为什么在排、什么时候会开始 */
+export function queueText(state: Pick<ChatState, 'queuePosition' | 'queue'>): string {
+  const { queuePosition: n, queue: q } = state;
+  if (n == null) return '';
+  if (!q) return `排队第 ${n} 位，轮到后自动开始`;
+  const name = q.provider === 'codex' ? 'Codex' : q.provider === 'agy' ? 'Antigravity' : 'Claude';
+  if (q.reason === 'key') return `你已有 ${q.active} 个 ${name} 对话在运行（最多同时 ${q.max} 个），结束后自动开始`;
+  if (q.reason === 'memory') return `服务器内存紧张，排队第 ${n} 位，内存降下来后自动开始`;
+  return `服务器 ${name} 已满（${q.active}/${q.max}），排队第 ${n} 位，轮到后自动开始`;
+}
+
 export interface ChatState {
   items: ChatItem[];
   /** 正在流式生成、尚未定稿的助手文本 */
   streaming: string;
   running: boolean;
   queuePosition: number | null;
+  /** 为什么在排（网关 0.43.0 起）；只在排队时有意义 */
+  queue?: QueueInfo;
   permissions: PendingPermission[];
   /** 需要重新读取历史（例如重连时这一轮已经结束） */
   needsReload: boolean;
@@ -157,7 +178,10 @@ export function applyFrame(state: ChatState, f: Frame): ChatState {
   const id = String(f.id ?? localId());
   switch (f.kind) {
     case 'cf_queued':
-      return { ...s, queuePosition: Number(f.position) || 1 };
+      return { ...withQueued(s, f), running: false, queuePosition: Number(f.position) || 1, queue: queueOf(f) };
+    case 'cf_not_queued':
+      // 断线期间已经轮到它了（或已结束）：去掉排队提示，内容以服务器记录为准
+      return s.queuePosition == null ? s : { ...s, queuePosition: null, running: false, needsReload: true, items: settlePending(s.items) };
     case 'cf_dispatched':
       return { ...s, queuePosition: null, running: true };
     case 'task_status': {
@@ -198,6 +222,8 @@ export function applyFrame(state: ChatState, f: Frame): ChatState {
       return { ...s, items: [...s.items, { type: 'notice', id: nid, text, level: f.state === 'forcing' ? 'info' : 'error' }] };
     }
     case 'cf_canceled':
+      // 带 restore 的是排队被取消：消息没有发出去，从对话里拿掉（界面按 restore 决定要不要放回输入框）
+      if (typeof f.restore === 'boolean') s.items = s.items.filter((i) => !(i.type === 'user' && i.clientMessageId && i.clientMessageId === f.clientMessageId));
       return { ...s, queuePosition: null, running: false, items: settlePending(s.items) };
     case 'chat_subscribed': {
       const permissions = Array.isArray(f.pendingPermissions)
@@ -312,8 +338,27 @@ export function keepPending(local: ChatItem[], history: ChatItem[], fresh: Reado
   });
 }
 
+const queueOf = (f: Frame): QueueInfo | undefined =>
+  f.reason === 'key' || f.reason === 'server' || f.reason === 'memory' ? { reason: f.reason, provider: String(f.provider ?? 'claude'), active: Number(f.active) || 0, max: Number(f.max) || 0 } : undefined;
+
+/** 排队中的消息还不在对话记录里：切回来、重连，或在另一台设备上打开时，由网关带来，补上它的气泡 */
+function withQueued(s: ChatState, f: Frame): ChatState {
+  const id = f.clientMessageId;
+  if (typeof id !== 'string' || typeof f.content !== 'string') return s;
+  if (s.items.some((i) => i.type === 'user' && i.clientMessageId === id)) return s;
+  // 插话改作下一条消息时，气泡已经在了，只是 ID 不同：认领它
+  const text = f.content.trim();
+  const same = s.items.findIndex((i) => i.type === 'user' && i.pending && !i.interject && i.text.trim() === text);
+  if (same >= 0) return { ...s, items: s.items.map((i, n) => (n === same ? { ...i, clientMessageId: id } as ChatItem : i)) };
+  const list = Array.isArray(f.attachments) ? (f.attachments as Array<Record<string, unknown>>) : [];
+  const attachments = [...historyAttachments(list.filter((a) => a.kind === 'image'), 'image'), ...historyAttachments(list.filter((a) => a.kind !== 'image'), 'file')];
+  return { ...s, items: [...s.items, { type: 'user', id, text: f.content, pending: true, clientMessageId: id, ...(attachments.length ? { attachments } : {}) }] };
+}
+
 /** 本地乐观添加用户消息。 */
 export function addUserMessage(state: ChatState, text: string, clientMessageId: string, attachments?: UserAttachment[], interject = false): ChatState {
+  // 网关的排队通知可能先到，已经补过这条
+  if (state.items.some((i) => i.type === 'user' && i.clientMessageId === clientMessageId)) return state;
   const item: ChatItem = { type: 'user', id: clientMessageId, text, pending: true, clientMessageId, ...(attachments?.length ? { attachments } : {}), ...(interject ? { interject: true } : {}) };
   return { ...state, items: [...state.items, item], running: interject ? state.running : true };
 }

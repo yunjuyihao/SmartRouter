@@ -20,10 +20,12 @@ import {
   Tag,
   Tooltip,
   Typography,
+  Switch,
 } from 'antd';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CloudProjectView, GatewayKeyView, GatewayLimits, GatewayStatusView, GatewayUsageView, KeyPatch, KeyProvider, KeyRuntime, ServerView, UsageTotals } from '@shared/types';
 import { ago } from '../format';
+import { LoadText } from './LoadText';
 import { addEdit, applyKey, dropEdit, withEdits, type KeyEdits } from '../keyEdits';
 
 const api = window.claudefans;
@@ -176,7 +178,7 @@ function ServerGateway({ server, status, onRefresh, onUpdateKey }: { server: Ser
           <Descriptions.Item label="CloudCLI">{status.cloudcli ? <Tag color="green">运行中</Tag> : <Tag color="red">未运行</Tag>}</Descriptions.Item>
           {status.tls && <Descriptions.Item label="证书">{tlsTag(status.tls)}</Descriptions.Item>}
           {status.runtime && (
-            <Descriptions.Item label="当前">运行 {status.runtime.active} · 排队 {status.runtime.queued}</Descriptions.Item>
+            <Descriptions.Item label="当前"><LoadText load={status.runtime} /></Descriptions.Item>
           )}
         </Descriptions>
         {status.error && <Alert type="error" showIcon message={status.error} style={{ marginTop: 8 }} />}
@@ -337,12 +339,22 @@ function NoteEditor({ value, onSave }: { value: string; onSave(v: string): void 
   );
 }
 
+/** 内存保护的开关与百分比；0 = 关闭（网关 0.43.0 起） */
+function MemoryLimit({ value = 0, onChange }: { value?: number; onChange?(v: number): void }) {
+  return (
+    <Space>
+      <Switch checked={value > 0} onChange={(on) => onChange?.(on ? 80 : 0)} />
+      {value > 0 && <InputNumber min={50} max={95} precision={0} value={value} addonAfter="%" style={{ width: 110 }} onChange={(v) => v && onChange?.(v)} />}
+    </Space>
+  );
+}
+
 /** 并发与排队：Claude、Codex 的并发数分开设（网关 0.28.0 起），Antigravity 也单独设（0.35.0 起）；更早的网关只有一组合算的并发数 */
 function LimitsCard({ limits, onSave }: { limits: GatewayLimits; onSave(l: GatewayLimits): void }) {
   const [form] = Form.useForm<GatewayLimits>();
   const split = limits.codexTotal !== undefined;
   const agy = limits.agyTotal !== undefined;
-  useEffect(() => form.setFieldsValue(limits), [limits.total, limits.perKey, limits.codexTotal, limits.codexPerKey, limits.agyTotal, limits.agyPerKey, limits.queue]);
+  useEffect(() => form.setFieldsValue(limits), [limits.total, limits.perKey, limits.codexTotal, limits.codexPerKey, limits.agyTotal, limits.agyPerKey, limits.queue, limits.memoryPercent]);
   const row = (label: string, total: 'total' | 'codexTotal' | 'agyTotal', perKey: 'perKey' | 'codexPerKey' | 'agyPerKey') => (
     <Space size={0} wrap>
       <span style={{ display: 'inline-block', width: 84 }}>{label}</span>
@@ -368,6 +380,9 @@ function LimitsCard({ limits, onSave }: { limits: GatewayLimits; onSave(l: Gatew
           )}
           <Space wrap>
             <Form.Item label="排队上限" name="queue" rules={[{ required: true }]} extra={split ? (agy ? 'Claude、Codex、Antigravity 共用一个队列' : 'Claude、Codex 共用一个队列') : undefined}><InputNumber min={0} max={1000} /></Form.Item>
+            {limits.memoryPercent !== undefined && (
+              <Form.Item label="内存保护" name="memoryPercent" extra="内存占用到这个比例后，新消息先排队；正在运行的不受影响"><MemoryLimit /></Form.Item>
+            )}
             <Form.Item><Button htmlType="submit">保存</Button></Form.Item>
           </Space>
         </Space>

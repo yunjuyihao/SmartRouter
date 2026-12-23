@@ -1,6 +1,6 @@
 import WebSocket from 'ws';
 import type { UploadStore } from './uploads.js';
-import { poolOf, type Admission } from './admission.js';
+import { poolOf, type Admission, type Job, type QueueInfo } from './admission.js';
 import type { CloudCli } from './cloudcli.js';
 import { hostGuidance, serverGuidance, validHostUser, type HostSsh } from './hostssh.js';
 import type { Interjections } from './interject.js';
@@ -78,7 +78,43 @@ export class ChatHub {
   /** 刚派发、还没看到第一条事件的会话 → 发起它的 Key。CloudCLI 只把新一轮推给发起它的连接，看到第一条事件后把同 Key 的其他设备接上 */
   private readonly starting = new Map<string, string>();
 
+  /** 因客户端离线等原因被取消的排队消息：等客户端回来打开这个对话时，还给它放回输入框 */
+  private readonly returned = new Map<string, Frame>();
+
   constructor(readonly ctx: ChatContext) {}
+
+  /** 发给这把 Key 打开着这个对话的设备 */
+  notifyWatchers(keyId: string, sessionId: string, frame: Frame, except?: Bridge): void {
+    for (const b of this.bridges) if (b !== except && b.key.id === keyId && b.clientOpen() && b.watches(sessionId)) b.notify(frame);
+  }
+
+  /** 排队情况，连同排队中的消息本身（刚切回来或重连的客户端据此恢复显示） */
+  queuedFrame(job: Job, info: QueueInfo): Frame {
+    return { kind: 'cf_queued', sessionId: job.sessionId, ...info, ...job.message };
+  }
+
+  /** 客户端打开对话或重连时：告诉它这个对话有没有消息在排队 */
+  queueState(sessionId: string): Frame {
+    const queued = this.ctx.admission.queuedOf(sessionId);
+    if (queued) return this.queuedFrame(queued.job, queued.info);
+    const returned = this.returned.get(sessionId);
+    if (!returned) return { kind: 'cf_not_queued', sessionId };
+    this.returned.delete(sessionId);
+    return returned;
+  }
+
+  /** 新消息发出后，之前没还回去的那条就不用再还了 */
+  forgetReturned(sessionId: string): void {
+    this.returned.delete(sessionId);
+  }
+
+  /** 排队的消息被取消（不是用户自己点的）：在线的设备立即放回输入框；离线的留到下次打开这个对话时 */
+  private giveBack(job: Job, reason: string): void {
+    const frame: Frame = { kind: 'cf_canceled', sessionId: job.sessionId, ...job.message, restore: true, reason };
+    this.notifyWatchers(job.keyId, job.sessionId, frame);
+    this.returned.set(job.sessionId, frame);
+    if (this.returned.size > 200) this.returned.delete(this.returned.keys().next().value!);
+  }
 
   recentFor(keyId: string): RecentIds {
     let r = this.recent.get(keyId);
@@ -121,6 +157,7 @@ export class ChatHub {
   /** 停止这把 Key 的全部任务：取消排队中的消息和未送达的插话，停止运行中的任务并复查确认。返回涉及的任务数。 */
   stopKey(keyId: string, reason = '停止全部任务'): number {
     const canceled = this.ctx.admission.cancelQueuedOf(keyId);
+    for (const job of canceled) this.giveBack(job, reason);
     const running = this.ctx.admission.activeOf(keyId);
     this.ctx.interjections.dropForKey(keyId);
     for (const sessionId of running) {
@@ -167,7 +204,8 @@ export class ChatHub {
    * 这一轮已经结束、只剩后台任务时不必等：CloudCLI 开始新的一轮时会自己停掉旧进程的后台任务并接管会话。
    */
   async stopAndWait(sessionId: string, keyId: string, timeoutMs = 40_000): Promise<boolean> {
-    this.ctx.admission.cancelQueued(sessionId);
+    const queued = this.ctx.admission.cancelQueued(sessionId);
+    if (queued) this.notifyWatchers(keyId, sessionId, { kind: 'cf_canceled', sessionId, ...queued.message, restore: true });
     const agy = this.ctx.agy;
     if (agy?.has(sessionId)) {
       // Antigravity：停止这一轮，等它结束（agy 没回应时宽限期一到也按已停止处理）
@@ -556,7 +594,10 @@ class Bridge implements TunnelPeer {
       const sessions = Array.isArray(frame.sessions) ? (frame.sessions as Frame[]) : [];
       const permitted: Frame[] = [];
       for (const target of sessions) if (await this.owns(target?.sessionId)) permitted.push(target);
-      for (const target of permitted) this.subscribed.add(target.sessionId as string);
+      for (const target of permitted) {
+        this.subscribed.add(target.sessionId as string);
+        this.send(this.hub.queueState(target.sessionId as string));
+      }
       // Antigravity 对话由网关自己答复：是否在运行，以及 lastSeq 之后的事件
       const agy = ctx.agy;
       const local = agy ? permitted.filter((t) => agy.has(t.sessionId as string)) : [];
@@ -578,7 +619,12 @@ class Bridge implements TunnelPeer {
 
     if (type === 'chat.abort') {
       // 还在排队的消息直接取消，不必打扰 CloudCLI。
-      if (ctx.admission.cancelQueued(sessionId)) return this.send({ kind: 'cf_canceled', sessionId });
+      // 内容还给点取消的这台设备放回输入框，别的设备只去掉那条消息
+      const queued = ctx.admission.cancelQueued(sessionId);
+      if (queued) {
+        this.hub.notifyWatchers(this.key.id, sessionId, { kind: 'cf_canceled', sessionId, clientMessageId: queued.message?.clientMessageId, restore: false }, this);
+        return this.send({ kind: 'cf_canceled', sessionId, ...queued.message, restore: true });
+      }
       if (ctx.agy?.has(sessionId)) {
         ctx.agy.cancel(sessionId);
         return;
@@ -694,12 +740,19 @@ class Bridge implements TunnelPeer {
     const keyId = this.key.id;
     // Claude 与 Codex 的并发名额分开算
     const provider = poolOf(await ctx.ownership.sessionProvider(sessionId));
-    const result = ctx.admission.admit({
+    this.hub.forgetReturned(sessionId);
+    const list = (kind: 'image' | 'file', value: unknown) => (Array.isArray(value) ? (value as Frame[]) : []).map((d) => ({ path: d.path, name: d.name, size: d.size, mimeType: d.mimeType, kind }));
+    const attachments = [...list('image', options.images), ...list('file', options.files), ...list('file', options.attachments)];
+    let waited = false;
+    const job: Job = {
       keyId,
       sessionId,
       provider,
       enqueuedAt: Date.now(),
+      message: { clientMessageId, content: original, attachments },
       dispatch: () => {
+        // 排过队的：同一把 Key 打开着这个对话的其他设备（或重连后的新连接）也要去掉排队提示
+        if (waited) this.hub.notifyWatchers(keyId, sessionId, { kind: 'cf_dispatched', sessionId, clientMessageId });
         // 真正发出后才记下"已注入"，被拒或排队取消的消息不影响下一条
         if (signature) ctx.state.setContext(sessionId, signature);
         // 新的一轮开始：之前针对这个会话的停止复查作废
@@ -728,9 +781,14 @@ class Bridge implements TunnelPeer {
         else void this.hub.dispatchViaGateway(outbound).catch((error) => ctx.log(`派发失败 ${sessionId}: ${(error as Error).message}`));
         (target ?? this).send({ kind: 'cf_dispatched', sessionId, clientMessageId });
       },
-      notify: (position) => this.send({ kind: 'cf_queued', sessionId, position, clientMessageId }),
-    });
-    if (result.status === 'queued') this.send({ kind: 'cf_queued', sessionId, position: result.position, clientMessageId });
+      notify: (info) => this.hub.notifyWatchers(keyId, sessionId, this.hub.queuedFrame(job, info)),
+    };
+    const result = ctx.admission.admit(job);
+    if (result.status === 'queued') {
+      waited = true;
+      const { status: _s, ...info } = result;
+      this.hub.notifyWatchers(keyId, sessionId, this.hub.queuedFrame(job, info));
+    }
     if (result.status === 'rejected') this.reject({ ...frame, clientMessageId }, 'QUEUE_REJECTED', result.reason);
   }
 

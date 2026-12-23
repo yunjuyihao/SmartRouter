@@ -3,7 +3,7 @@ import { Alert, App as AntApp, Button, Dropdown, Input, Modal, Segmented, Select
 import { IconTip } from './IconTip';
 import { useKeyList, useSwitchKey } from './KeyManager';
 import { useEffect, useRef, useState } from 'react';
-import type { ConnState, Project, Provider, ProviderOption, QuotaView, RunningSession, SearchResult, SessionSummary, UsageTotals } from '@shared/types';
+import type { ConnState, Me, Project, Provider, ProviderOption, QuotaView, RunningSession, SearchResult, SessionSummary, UsageTotals } from '@shared/types';
 import { tokens, yuan } from './UsagePanel';
 import { useTheme } from '../theme';
 import { cleanError, resetText, untilText } from '../util';
@@ -177,7 +177,10 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
   const quota = useQuota(online);
   // 正在工作的项目（有对话在运行，或这一轮结束后还有后台任务）：项目名后面转圈。
   // 旧网关不报项目 ID 时，按已加载的对话列表找所在项目
-  const running = useRunning(online);
+  const all = useRunning(online);
+  const running = all.filter((r) => !r.queued);
+  /** 消息还在排队的对话：对话名旁边显示小时钟 */
+  const queuedIds = new Set(all.filter((r) => r.queued).map((r) => r.sessionId));
   // 正在干活的对话：对话名旁边转圈；干完变绿点，打开看过后消失
   const working = new Set(running.map((r) => r.sessionId));
   const finished = useFinished(running, online, conn.keyId, active?.sessionId);
@@ -374,6 +377,8 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
                       </span>
                       {working.has(s.id) ? (
                         <LoadingOutlined className="session-working" aria-label="正在工作" />
+                      ) : queuedIds.has(s.id) ? (
+                        <IconTip title="排队中，轮到后自动开始"><ClockCircleOutlined className="session-working session-queued" aria-label="排队中" /></IconTip>
                       ) : finished.has(s.id) ? (
                         <IconTip title="已完成，还没查看"><span className="session-done" aria-label="已完成" /></IconTip>
                       ) : null}
@@ -420,6 +425,7 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
         {mobile && <BackgroundHint />}
         {online && quota.q && <Quota q={quota.q} />}
         {online && <TodayUsage onOpen={onUsage} codex={providers.some((pv) => pv.id === 'codex')} agy={providers.some((pv) => pv.id === 'agy')} />}
+        {online && <ServerLoad providers={providers} />}
         </div>
         {/* 左下角：主题、Key、用量 */}
         <div className="foot-buttons">
@@ -606,7 +612,7 @@ function useRunning(online: boolean): RunningSession[] {
     load();
     const timer = setInterval(() => document.visibilityState === 'visible' && load(), 6_000);
     const off = cf.chat.onFrame((f) => {
-      if (f.kind !== 'cf_dispatched' && f.kind !== 'complete' && f.kind !== 'cf_canceled' && f.kind !== 'session_upserted') return;
+      if (f.kind !== 'cf_dispatched' && f.kind !== 'cf_queued' && f.kind !== 'complete' && f.kind !== 'cf_canceled' && f.kind !== 'session_upserted') return;
       clearTimeout(soon);
       soon = setTimeout(load, 800);
     });
@@ -702,6 +708,60 @@ function TodayUsage({ onOpen, codex: hasCodex, agy: hasAgy }: { onOpen(): void; 
           </span>
         )}
       </button>
+    </Tooltip>
+  );
+}
+
+/** 整台服务器现在有几个对话在运行 / 并发上限（网关 0.43.0 起；更早的网关不显示）。窗口在前台时每 6 秒读一次，对话开始、结束时补读。 */
+function ServerLoad({ providers }: { providers: ProviderOption[] }) {
+  const [me, setMe] = useState<Me>();
+  useEffect(() => {
+    let alive = true;
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const load = () => void cf.api.me().then((v) => alive && setMe(v), () => undefined);
+    load();
+    const timer = setInterval(() => document.visibilityState === 'visible' && load(), 6_000);
+    const off = cf.chat.onFrame((f) => {
+      if (f.kind !== 'cf_dispatched' && f.kind !== 'cf_queued' && f.kind !== 'complete' && f.kind !== 'cf_canceled') return;
+      clearTimeout(soon);
+      soon = setTimeout(load, 800);
+    });
+    const onVisible = () => document.visibilityState === 'visible' && load();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      clearTimeout(soon);
+      off();
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+  const b = me?.byProvider;
+  if (!me || !b) return null;
+  const max: Record<Provider, number> = { claude: me.limits.total, codex: me.limits.codexTotal ?? me.limits.total, agy: me.limits.agyTotal ?? me.limits.total };
+  const shown = providers.filter((pv) => pv.ready && b[pv.id]);
+  if (!shown.length) return null;
+  return (
+    <Tooltip
+      placement="right"
+      title={
+        <>
+          <div>这台服务器上所有人正在运行的对话数 / 最多同时运行数，满了要排队</div>
+          {shown.map((pv) => (
+            <div key={pv.id}>{pv.label}：运行 {b[pv.id].active}/{max[pv.id]}{b[pv.id].queued ? ` · 排队 ${b[pv.id].queued}` : ''}</div>
+          ))}
+        </>
+      }
+    >
+      <div className="server-load">
+        {shown.map((pv) => (
+          <span key={pv.id} className={'tu-item' + (b[pv.id].active >= max[pv.id] ? ' full' : '')}>
+            <ProviderIcon provider={pv.id} />
+            {b[pv.id].active}/{max[pv.id]}
+          </span>
+        ))}
+        <span className="sl-label">在用</span>
+      </div>
     </Tooltip>
   );
 }

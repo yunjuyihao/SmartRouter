@@ -13,13 +13,14 @@ import type {
   Project,
   ProviderOption,
   QuotaView,
-  RunningSession,
+  RunningReply,
   SavedKey,
   ScheduledMessage,
   SearchResult,
   SessionSummary,
   UsageSummary,
 } from '@shared/types';
+import { runningList } from '@shared/types';
 import { GatewayHttpError, MobileGateway } from './gateway';
 import { call, keepsAliveInBackground } from './native';
 import { parseTicket, type Ticket } from './ticket';
@@ -325,7 +326,7 @@ export const api: ClientApi = {
     archiveSession: async (sessionId) => void (await http('DELETE', `/v1/sessions/${enc(sessionId)}`)),
     models: async (provider) => (await http<{ models?: { OPTIONS?: ModelOption[] } }>('GET', provider && provider !== 'claude' ? `/v1/models?provider=${provider}` : '/v1/models')).models?.OPTIONS ?? [],
     search: async (q) => (await http<{ results: SearchResult[] }>('GET', `/v1/search?q=${enc(String(q).slice(0, 200))}`, undefined, 30_000)).results,
-    running: async () => (await http<{ running: RunningSession[] }>('GET', '/v1/running')).running,
+    running: async () => runningList(await http<RunningReply>('GET', '/v1/running')),
     interjections: async (sessionId) => (await http<{ interjections: Interjection[] }>('GET', `/v1/sessions/${enc(sessionId)}/interjections`)).interjections,
     scheduled: async (sessionId) => (await http<{ scheduled: ScheduledMessage[] }>('GET', sessionId ? `/v1/sessions/${enc(sessionId)}/scheduled` : '/v1/scheduled')).scheduled,
     schedule: async (sessionId, content, scheduledFor, options) => (await http<{ scheduled: ScheduledMessage }>('POST', `/v1/sessions/${enc(sessionId)}/scheduled`, { content, scheduledFor, options })).scheduled,

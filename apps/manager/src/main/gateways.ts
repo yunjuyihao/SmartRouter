@@ -13,7 +13,7 @@ import {
 } from '@claudefans/core';
 import bundle from '../../../gateway/dist/claudefans-gateway.mjs?raw';
 import { GATEWAY_VERSION } from '../../../gateway/src/version';
-import type { CloudProjectView, GatewayKeyView, GatewayLimits, GatewayStatusView, GatewayUsageView, KeyPatch, KeyRuntime } from '@shared/types';
+import type { CloudProjectView, GatewayKeyView, GatewayLimits, GatewayStatusView, GatewayUsageView, KeyPatch } from '@shared/types';
 import type { Fleet } from './fleet';
 import type { TicketStore } from './store';
 
@@ -109,10 +109,10 @@ export class GatewayService {
       view.needsUpdate = probe.legacy || (probe.installed && olderThan(probe.manifest?.version ?? '0', BUNDLED_GATEWAY_VERSION));
       if (probe.installed && probe.active) {
         const [status, keys] = await Promise.all([
-          this.admin<{ active: number; queued: number; limits: GatewayLimits; tls?: GatewayStatusView['tls']; perKey?: Record<string, KeyRuntime> }>(id, { op: 'status' }, true),
+          this.admin<NonNullable<GatewayStatusView['runtime']> & { tls?: GatewayStatusView['tls'] }>(id, { op: 'status' }, true),
           this.admin<GatewayKeyView[]>(id, { op: 'keys.list' }, true),
         ]);
-        view.runtime = { active: status.active, queued: status.queued, limits: status.limits, perKey: status.perKey };
+        view.runtime = { active: status.active, queued: status.queued, limits: status.limits, byProvider: status.byProvider, memoryWaiting: status.memoryWaiting, perKey: status.perKey };
         view.tls = status.tls;
         // 本机是否保存了这把 Key 的完整凭证（以前签发的、或在别的电脑上签发的没有）
         view.keys = keys.map((k) => ({ ...k, saved: this.tickets.has(id, k.id) }));

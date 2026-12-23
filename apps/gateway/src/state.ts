@@ -66,6 +66,8 @@ export interface Limits {
   agyPerKey: number;
   /** 排队上限 */
   queue: number;
+  /** 内存保护：整机内存占用到这个百分比后，新消息先排队（0.43.0 起）；0 = 关闭 */
+  memoryPercent: number;
 }
 
 interface StateFile {
@@ -89,7 +91,7 @@ export function validFolder(value: unknown): string {
   return folder;
 }
 
-export const DEFAULT_LIMITS: Limits = { total: 4, perKey: 1, codexTotal: 4, codexPerKey: 1, agyTotal: 4, agyPerKey: 1, queue: 12 };
+export const DEFAULT_LIMITS: Limits = { total: 4, perKey: 1, codexTotal: 4, codexPerKey: 1, agyTotal: 4, agyPerKey: 1, queue: 12, memoryPercent: 80 };
 
 export function digestOf(secret: string): string {
   return createHash('sha256').update(secret).digest('hex');
@@ -144,6 +146,10 @@ export class GatewayState {
       if (value !== undefined) merged[name] = value;
     }
     for (const [name, value] of Object.entries(merged)) {
+      if (name === 'memoryPercent') {
+        if (!Number.isInteger(value) || (value !== 0 && (value < 50 || value > 95))) throw new Error('内存保护的百分比要在 50 到 95 之间（0 为关闭）');
+        continue;
+      }
       if (!Number.isInteger(value) || value < (name === 'queue' ? 0 : 1) || value > 1000) throw new Error(`限额 ${name} 无效`);
     }
     this.data.limits = merged;

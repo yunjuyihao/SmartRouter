@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react';
 import type { ServerView } from '@shared/types';
 import { STATE_TEXT, ago, bytes, resetText, untilText, windowLabel } from '../format';
 import { DeployDrawer } from './DeployDrawer';
+import { LoadText } from './LoadText';
 import { MaintenanceDrawer } from './MaintenanceDrawer';
 import { ServerDialog } from './ServerDialog';
 
@@ -191,17 +192,7 @@ function GatewayLoad({ g }: { g: ServerView['gateway'] }) {
   if (!v) return <>—</>;
   if (!v.installed) return <span className="metric-sub">未安装</span>;
   if (v.error || v.active === undefined) return <span className="bad">无响应</span>;
-  // 网关 0.28.0 起 Claude、Codex 分开算并发（0.35.0 起还有 Antigravity）：任意一类满了就提示；更早的网关只有合算的总数
-  const b = v.byProvider;
-  const l = v.limits;
-  const agyFull = Boolean(b?.agy && l?.agyTotal !== undefined && b.agy.active >= l.agyTotal);
-  const full = l && (b && l.codexTotal !== undefined ? b.claude.active >= l.total || b.codex.active >= l.codexTotal || agyFull : v.active >= l.total);
-  return (
-    <>
-      <span className={full ? 'warn' : undefined}>运行 {v.active}</span>
-      <span className={v.queued ? 'warn' : undefined}>排队 {v.queued ?? 0}</span>
-    </>
-  );
+  return <LoadText load={v} />;
 }
 
 function gatewayTip(g: ServerView['gateway']) {
@@ -227,6 +218,7 @@ function gatewayTip(g: ServerView['gateway']) {
       ) : l ? (
         <div>总并发 {l.total} · 每 Key 并发 {l.perKey} · 排队上限 {l.queue}</div>
       ) : null}
+      {l?.memoryPercent !== undefined ? <div>内存保护：{l.memoryPercent ? `占用到 ${l.memoryPercent}% 后新消息先排队` : '已关闭'}</div> : null}
     </>
   );
 }

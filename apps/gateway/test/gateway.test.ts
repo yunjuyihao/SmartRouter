@@ -259,6 +259,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 });
 `;
 
+/** 假的整机内存占用（百分比） */
+let memoryUsed = 10;
+
 beforeAll(async () => {
   cloud = await fakeCloudCli();
   // 用户原有的 Claude Code 设置：登记插话钩子时必须原样保留
@@ -280,6 +283,7 @@ beforeAll(async () => {
     sshDir: mkdtempSync(join(tmpdir(), 'cfgw-ssh-')),
     cloudcli: { baseUrl: `http://127.0.0.1:${(cloud.address() as { port: number }).port}`, username: 'u', password: 'p' },
     offlineStopMs: 1_500,
+    memory: () => ({ usedBytes: memoryUsed * 1024 ** 3, totalBytes: 100 * 1024 ** 3 }),
     claudeSettingsPath: settingsPath,
     claudeSessionsDir: mkdtempSync(join(tmpdir(), 'cfgw-sessions-')),
     codexHome,
@@ -413,6 +417,81 @@ describe('gateway', () => {
     expect(gateway.admission.snapshot().queued).toBe(0);
     a.ws.close();
   });
+
+  it('shows a queued message again after switching back or reconnecting, and hands it back when canceled', async () => {
+    const a = await client(secretA);
+    await a.next((f) => f.kind === 'cf_hello');
+    a.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionA, content: 'hold', clientMessageId: 'sw1' }));
+    await a.next((f) => f.kind === 'stream_delta' && f.sessionId === sessionA);
+    const b = await client(secretB);
+    await b.next((f) => f.kind === 'cf_hello');
+    b.ws.send(JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId: sessionB, lastSeq: 0 }] }));
+    await b.next((f) => f.kind === 'cf_not_queued' && f.sessionId === sessionB);
+    b.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionB, content: '排队的话', clientMessageId: 'sw2' }));
+    expect(await b.next((f) => f.kind === 'cf_queued')).toMatchObject({ position: 1, reason: 'server', provider: 'claude', active: 1, max: 1 });
+    expect((await api(secretB, 'GET', '/v1/running')).body.queued).toMatchObject([{ sessionId: sessionB }]);
+    expect((await api(secretA, 'GET', '/v1/running')).body.queued).toEqual([]);
+    b.ws.close();
+    // 重连后重新打开：排队情况和消息原文（不含附加说明）都在；用户取消后内容还回来
+    const c = await client(secretB);
+    await c.next((f) => f.kind === 'cf_hello');
+    c.ws.send(JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId: sessionB, lastSeq: 0 }] }));
+    expect(await c.next((f) => f.kind === 'cf_queued')).toMatchObject({ position: 1, content: '排队的话', clientMessageId: 'sw2' });
+    c.ws.send(JSON.stringify({ type: 'chat.abort', sessionId: sessionB }));
+    expect(await c.next((f) => f.kind === 'cf_canceled')).toMatchObject({ content: '排队的话', clientMessageId: 'sw2', restore: true });
+    // 重连后的新连接也能收到"开始运行"
+    c.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionB, content: 'hi', clientMessageId: 'sw3' }));
+    await c.next((f) => f.kind === 'cf_queued' && f.clientMessageId === 'sw3');
+    c.ws.close();
+    const d = await client(secretB);
+    await d.next((f) => f.kind === 'cf_hello');
+    d.ws.send(JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId: sessionB, lastSeq: 0 }] }));
+    await d.next((f) => f.kind === 'cf_queued' && f.clientMessageId === 'sw3');
+    a.ws.send(JSON.stringify({ type: 'chat.abort', sessionId: sessionA }));
+    await d.next((f) => f.kind === 'cf_dispatched' && f.clientMessageId === 'sw3');
+    await d.next((f) => f.kind === 'complete' && f.sessionId === sessionB);
+    // 离线太久被取消的：下次打开这个对话时还回来，只还一次
+    a.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionA, content: 'hold', clientMessageId: 'sw4' }));
+    await a.next((f) => f.kind === 'cf_dispatched' && f.clientMessageId === 'sw4');
+    d.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionB, content: '离线的话', clientMessageId: 'sw5' }));
+    await d.next((f) => f.kind === 'cf_queued' && f.clientMessageId === 'sw5');
+    d.ws.close();
+    await new Promise((r) => setTimeout(r, 1_900));
+    const e = await client(secretB);
+    await e.next((f) => f.kind === 'cf_hello');
+    const sub = JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId: sessionB, lastSeq: 0 }] });
+    e.ws.send(sub);
+    expect(await e.next((f) => f.kind === 'cf_canceled')).toMatchObject({ content: '离线的话', restore: true, reason: '客户端离线' });
+    e.ws.send(sub);
+    await e.next((f) => f.kind === 'cf_not_queued');
+    a.ws.send(JSON.stringify({ type: 'chat.abort', sessionId: sessionA }));
+    await a.next((f) => f.kind === 'complete' && f.sessionId === sessionA);
+    a.ws.close();
+    e.ws.close();
+  }, 20_000);
+
+  it('queues for memory with a reason and starts by itself once memory drops', async () => {
+    gateway.state.setLimits({ total: 2, memoryPercent: 80 });
+    const a = await client(secretA);
+    await a.next((f) => f.kind === 'cf_hello');
+    a.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionA, content: 'hold', clientMessageId: 'mem1' }));
+    await a.next((f) => f.kind === 'stream_delta' && f.sessionId === sessionA);
+    memoryUsed = 85;
+    const b = await client(secretB);
+    await b.next((f) => f.kind === 'cf_hello');
+    b.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionB, content: 'hi', clientMessageId: 'mem2' }));
+    expect(await b.next((f) => f.kind === 'cf_queued')).toMatchObject({ position: 1, reason: 'memory' });
+    expect(gateway.manage({ op: 'status' })).toMatchObject({ memoryWaiting: 1, limits: { memoryPercent: 80 } });
+    expect((await api(secretB, 'GET', '/v1/me')).body).toMatchObject({ limits: { total: 2 }, byProvider: { claude: { active: 1, queued: 1 }, codex: { active: 0, queued: 0 } } });
+    memoryUsed = 10;
+    // 不用谁来触发：网关每 4 秒复查一次
+    await b.next((f) => f.kind === 'complete' && f.sessionId === sessionB);
+    a.ws.send(JSON.stringify({ type: 'chat.abort', sessionId: sessionA }));
+    await a.next((f) => f.kind === 'complete' && f.sessionId === sessionA);
+    a.ws.close();
+    b.ws.close();
+    gateway.state.setLimits({ total: 1 });
+  }, 15_000);
 
   it('tells the manager which key is running, queued, or only has background work', async () => {
     const idA = gateway.state.byDigest(digestOf(secretA))!.id;

@@ -77,8 +77,10 @@ export interface ModelOption {
 export interface Me {
   keyId: string;
   note: string;
-  limits: { total: number; perKey: number; queue: number };
+  limits: { total: number; perKey: number; codexTotal?: number; agyTotal?: number; queue: number };
   server: { active: number; queued: number };
+  /** 整台服务器各类对话正在运行 / 排队的数量（网关 0.43.0 起） */
+  byProvider?: Record<Provider, { active: number; queued: number }>;
   mine: { active: number; queued: number };
 }
 
@@ -180,8 +182,17 @@ export interface RunningSession {
   projectId?: string;
   /** true：这一轮已结束，只剩后台任务在跑 */
   background: boolean;
+  /** true：消息还在排队，没开始运行（网关 0.43.0 起） */
+  queued?: boolean;
   tasks: Array<{ taskId: string; taskType?: string; description?: string; workflowName?: string; startedAt?: number }>;
 }
+
+/** GET /v1/running 的回答：排队中的对话单独列（网关 0.43.0 起） */
+export interface RunningReply {
+  running: RunningSession[];
+  queued?: Array<{ sessionId: string; projectId?: string }>;
+}
+export const runningList = (r: RunningReply): RunningSession[] => [...r.running, ...(r.queued ?? []).map((q) => ({ ...q, background: false, queued: true, tasks: [] }))];
 
 export interface Interjection {
   id: string;
