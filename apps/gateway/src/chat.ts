@@ -2,7 +2,7 @@ import WebSocket from 'ws';
 import type { UploadStore } from './uploads.js';
 import { poolOf, type Admission, type Job, type QueueInfo } from './admission.js';
 import type { CloudCli } from './cloudcli.js';
-import { hostGuidance, serverGuidance, validHostUser, type HostSsh } from './hostssh.js';
+import { hostGuidance, serverGuidance, stripGuidance, validHostUser, type HostSsh } from './hostssh.js';
 import type { Interjections } from './interject.js';
 import type { StopGuard } from './stopguard.js';
 import type { TunnelPeer, Tunnels } from './tunnel.js';
@@ -834,6 +834,8 @@ class Bridge implements TunnelPeer {
         this.hub.lastDispatch.delete(sessionId as string);
       }
     }
+    // 用户消息的回显只留原话，不带附加的说明
+    if (frame.kind === 'text' && frame.role === 'user' && typeof frame.content === 'string') frame.content = stripGuidance(frame.content) || frame.content;
     if (frame.kind === 'permission_request' && typeof frame.requestId === 'string') this.permissions.add(frame.requestId);
     if (frame.kind === 'chat_subscribed' && Array.isArray(frame.pendingPermissions)) {
       for (const p of frame.pendingPermissions as Frame[]) if (typeof p?.requestId === 'string') this.permissions.add(p.requestId);

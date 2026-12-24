@@ -11,7 +11,7 @@ import { Admission, poolOf, type MemoryUse } from './admission.js';
 import { systemMemory } from './memory.js';
 import { CpuTamer } from './cputame.js';
 import { ChatHub, FORBIDDEN_OPTIONS } from './chat.js';
-import { hostGuidance, serverGuidance } from './hostssh.js';
+import { hostGuidance, serverGuidance, stripGuidance } from './hostssh.js';
 import { Interjections } from './interject.js';
 import { StopGuard } from './stopguard.js';
 import { CloudCli, UpstreamError } from './cloudcli.js';
@@ -118,13 +118,21 @@ function clipStrings(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) return value.map((v) => clipStrings(v, depth + 1));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clipStrings(v, depth + 1)]));
 }
-/** 一页对话记录：截短工具的大段输出（命令输出、读到的文件、截图的 Base64……），只发界面会显示的部分 */
+/** 用户消息只留原话：去掉网关附加的说明。整条都是说明又没有附件时原样保留，免得剩个空气泡 */
+export function ownWords(m: Record<string, unknown>): Record<string, unknown> {
+  if (!m || typeof m !== 'object' || m.kind !== 'text' || m.role !== 'user' || typeof m.content !== 'string') return m;
+  const content = stripGuidance(m.content);
+  if (content === m.content || (!content.trim() && !['images', 'files', 'attachments'].some((k) => Array.isArray(m[k]) && (m[k] as unknown[]).length))) return m;
+  return { ...m, content };
+}
+/** 一页对话记录：用户消息只留原话，截短工具的大段输出（命令输出、读到的文件、截图的 Base64……），只发界面会显示的部分 */
 export function slimHistory(page: unknown, image?: ImageRef): unknown {
   const messages = (page as { messages?: unknown })?.messages;
   if (!Array.isArray(messages)) return page;
   return {
     ...(page as object),
-    messages: messages.map((m: Record<string, unknown>) => {
+    messages: messages.map((raw: Record<string, unknown>) => {
+      const m = ownWords(raw);
       if (m && typeof m === 'object' && image && Array.isArray(m.images)) return { ...m, images: m.images.map((a: unknown) => imageByPath(a, image)) };
       if (!m || typeof m !== 'object' || (m.kind !== 'tool_use' && m.kind !== 'tool_result')) return m;
       const out = { ...m };
@@ -177,7 +185,7 @@ interface ScheduledMessage {
 const stripScheduled = (m: ScheduledMessage) => ({
   id: m.id,
   sessionId: m.sessionId,
-  content: ((String(m.content ?? '').split('\n\n本机是 ')[0] ?? '').split('\n\n这台服务器（VPS）')[0] ?? '').split('\n\n用户正在手机上对话')[0] ?? '',
+  content: stripGuidance(String(m.content ?? '')),
   scheduledFor: m.scheduledFor,
   status: m.status,
   failureReason: m.failureReason ?? null,
