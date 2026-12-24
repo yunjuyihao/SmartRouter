@@ -26,6 +26,11 @@ const STEPS = [
     title: '安装 Antigravity',
     desc: '用 Google 官方安装脚本给工作用户安装 Antigravity CLI（agy，约 400 MB，下载经 SHA-512 校验），之后它自己在后台更新；已装好时跳过。装好后在远程桌面的终端输入 agy，用 Google 账号登录一次，网关即可调用（不用重启网关）。',
   },
+  {
+    id: 'ssh_guard',
+    title: 'SSH 防爆破',
+    desc: '安装 fail2ban：同一 IP 1 小时内输错 3 次 SSH 密码，封禁 1 小时。管理端当前的 IP 自动加入白名单；换了网络后点"重新安装"即可更新。',
+  },
 ] as const;
 
 const LOCALES = [
@@ -41,6 +46,9 @@ const LOCALES = [
 /** 各步骤是否已完成。CloudCLI 不在 statuses 里，部署端单独用 cloudReady（safe-code-cloudcli 服务在运行）报告；
  *  Codex 的 statuses.codex 是"终端用的 codex 找得到平台程序"（旧版部署端没有这一项，按未完成显示）。 */
 const stepDone = (info: ServerInfoView, id: string) => (id === 'cloud' ? info.cloudReady : Boolean(info.statuses[id]));
+
+/** 这两步不依赖工作用户，其余都要先设置工作用户。 */
+const needsAccount = (id: string) => id !== 'account' && id !== 'ssh_guard';
 
 export function DeployDrawer({ server, open, onClose }: { server: ServerView; open: boolean; onClose(): void }) {
   const { message } = AntApp.useApp();
@@ -114,7 +122,7 @@ export function DeployDrawer({ server, open, onClose }: { server: ServerView; op
                       key="i"
                       size="small"
                       type={ok ? 'default' : 'primary'}
-                      disabled={running || (s.id !== 'account' && !accountReady) || (s.id === 'codex' && !info.cloudReady)}
+                      disabled={running || (needsAccount(s.id) && !accountReady) || (s.id === 'codex' && !info.cloudReady)}
                       onClick={() => void start([s.id])}
                     >
                       {ok ? '重新安装' : '安装'}
@@ -122,8 +130,8 @@ export function DeployDrawer({ server, open, onClose }: { server: ServerView; op
                   ].filter(Boolean)}
                 >
                   <List.Item.Meta
-                    avatar={<Checkbox disabled={running || (s.id !== 'account' && !accountReady && !selected.includes('account'))} checked={selected.includes(s.id)} onChange={(e) => setSelected((v) => (e.target.checked ? [...v, s.id] : v.filter((x) => x !== s.id)))} />}
-                    title={<Space>{ok ? <CheckCircleFilled style={{ color: '#52c41a' }} /> : <ClockCircleOutlined style={{ color: '#bbb' }} />}{s.title}{ok && <Tag color="green">已完成</Tag>}{s.id === 'agy' && ok && info.agyLoggedIn === false && <Tag color="orange">未登录</Tag>}</Space>}
+                    avatar={<Checkbox disabled={running || (needsAccount(s.id) && !accountReady && !selected.includes('account'))} checked={selected.includes(s.id)} onChange={(e) => setSelected((v) => (e.target.checked ? [...v, s.id] : v.filter((x) => x !== s.id)))} />}
+                    title={<Space>{ok ? <CheckCircleFilled style={{ color: '#52c41a' }} /> : <ClockCircleOutlined style={{ color: '#bbb' }} />}{s.title}{ok && <Tag color="green">已完成</Tag>}{s.id === 'agy' && ok && info.agyLoggedIn === false && <Tag color="orange">未登录</Tag>}{s.id === 'ssh_guard' && info.sshGuard && <Tag>正在封禁 {info.sshGuard.banned} 个 IP，累计 {info.sshGuard.total} 个</Tag>}</Space>}
                     description={s.desc}
                   />
                 </List.Item>

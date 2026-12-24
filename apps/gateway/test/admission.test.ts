@@ -192,6 +192,10 @@ describe('GatewayState', () => {
     expect(s.issue(digest, 'other').id).toBe(first.id);
     expect(new GatewayState(d).keys()).toHaveLength(1);
   });
+  it('starts a new server with the default limits', () => {
+    expect(new GatewayState(mkdtempSync(join(tmpdir(), 'cf-limits-'))).limits).toEqual({ total: 4, perKey: 2, codexTotal: 5, codexPerKey: 2, agyTotal: 2, agyPerKey: 1, queue: 12, memoryPercent: 80 });
+  });
+
   it('gives Codex the old combined limits after an upgrade and saves partial changes', () => {
     const d = dir();
     writeFileSync(join(d, 'state.json'), JSON.stringify({ version: 1, keys: [], limits: { total: 6, perKey: 2, queue: 9 } }));

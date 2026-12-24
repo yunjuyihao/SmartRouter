@@ -91,6 +91,9 @@ export function muxPath(dir: string): string | undefined {
 export const DISK_REMINDER =
   '这台服务器（VPS）的硬盘不大，不建议在服务器的 Linux 系统上长期存放大文件：临时生成的大文件和下载的资料，确定不再需要时可以顺手清理，需要保留的成果可以写进回复里。用户发来的附件（~/.cloudcli/assets 下）会在三天后自动清理，请不要手动删除它们。';
 
+/** 服务器配置低、多人共用：重活会拖垮所有人的对话，明确禁止；该去哪里跑由调用处补上。 */
+const NO_HEAVY_TASKS = '严禁在这台服务器（VPS）上运行 CPU 或内存密集的任务（例如编译、打包、大型测试、大批量数据处理）：它配置低、由多人共用，会拖慢甚至卡死所有人的对话。';
+
 /**
  * Claude Code 的系统提示说输出显示在终端里，Claude 因此不太敢用公式和复杂排版。
  * 实际上 SmartRouter 客户端（电脑、手机）会像 Claude 桌面版一样渲染 Markdown 与 LaTeX，这里明确告诉它。
@@ -106,7 +109,7 @@ export const NO_ARTIFACT_HINT = '不要把文章、报告、方案、页面等�
 
 /** 没有本机远程控制时（例如在手机上对话）附给 Claude 的说明。 */
 export function serverGuidance(pcOffline = false): string {
-  const base = `${DISK_REMINDER}\n\n${RENDER_HINT}\n\n${NO_ARTIFACT_HINT}`;
+  const base = `${DISK_REMINDER}\n\n${NO_HEAVY_TASKS}确实需要时先告诉用户，改在用户的电脑上运行。\n\n${RENDER_HINT}\n\n${NO_ARTIFACT_HINT}`;
   return pcOffline ? `用户正在手机上对话，用户的电脑当前不在线：这次无法操作电脑上的项目文件夹，需要时请告诉用户先打开电脑上的客户端。\n\n${base}` : base;
 }
 
@@ -122,6 +125,8 @@ export function hostGuidance(host: HostRecord, folder: string, configPath: strin
     '如果操作失败，先检查实际错误，在现有权限内能解决就继续。仅在需要用户提供信息或确认时再询问。',
     '',
     DISK_REMINDER.replace('需要保留的成果可以写进回复里', '需要保留的成果建议保存到上面的本机项目目录里'),
+    '',
+    `${NO_HEAVY_TASKS}这类任务放到上面的本机上运行。`,
     '',
     RENDER_HINT,
     '',

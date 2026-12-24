@@ -695,6 +695,7 @@ describe('gateway', () => {
     };
     const first = await sendAndSee('g1');
     expect(first.startsWith('task\n\n本机是 MY-PC')).toBe(true);
+    expect(first).toContain('这类任务放到上面的本机上运行');
     expect(first).toContain('LaTeX 公式');
     expect(first).toContain('C:\\Users\\me\\论文');
     expect(first).toContain('ssh -F ');
@@ -904,6 +905,7 @@ describe('gateway', () => {
     };
     const first = await sendAndSee('mob1', '帮我写首诗');
     expect(first.startsWith('帮我写首诗\n\n这台服务器（VPS）的硬盘不大')).toBe(true);
+    expect(first).toContain('严禁在这台服务器（VPS）上运行 CPU 或内存密集的任务');
     expect(first).toContain('LaTeX 公式');
     expect(first).not.toContain('ssh -F');
     await phone.next((f) => f.kind === 'complete');

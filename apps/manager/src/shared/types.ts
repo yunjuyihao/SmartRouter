@@ -217,6 +217,8 @@ export interface ServerInfoView {
   /** 工作用户的 agy 版本、是否已用 Google 账号登录（部署端 2.1 起） */
   agyVersion?: string;
   agyLoggedIn?: boolean;
+  /** SSH 防爆破：正在封禁和累计封禁的 IP 数；没装或没在运行时为 null（部署端 2.8 起） */
+  sshGuard?: { banned: number; total: number } | null;
   desktopReady: boolean;
   activeJobs: Array<{ jobId: string; operation: string }>;
 }

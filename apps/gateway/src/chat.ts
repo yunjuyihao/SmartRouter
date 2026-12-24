@@ -13,7 +13,7 @@ import { providerDenied, type GatewayState, type KeyRecord } from './state.js';
 type Frame = Record<string, unknown>;
 
 /** 说明文字有改动时加一：已有会话的下一条消息会重新附上一次新说明。 */
-const GUIDANCE_VERSION = 'g4';
+const GUIDANCE_VERSION = 'g5';
 
 const INBOUND = new Set(['chat.send', 'chat.edit-send', 'chat.abort', 'chat.stop-task', 'chat.subscribe', 'chat.permission-response', 'cf.host.register', 'cf.stopAll', 'cf.interject', 'cf.sendNow']);
 /** 客户端不能指定的运行参数：工作目录一律取会话所在项目，防止越权访问其他目录。 */

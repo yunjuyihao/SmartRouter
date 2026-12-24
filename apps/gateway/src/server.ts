@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
 import { Admission, poolOf, type MemoryUse } from './admission.js';
 import { systemMemory } from './memory.js';
+import { CpuTamer } from './cputame.js';
 import { ChatHub, FORBIDDEN_OPTIONS } from './chat.js';
 import { hostGuidance, serverGuidance } from './hostssh.js';
 import { Interjections } from './interject.js';
@@ -979,8 +980,10 @@ export class Gateway {
     } catch (error) {
       log('登记插话钩子失败：' + (error as Error).message);
     }
+    const tamer = new CpuTamer(log);
     this.reconcileTimer = setInterval(() => {
       this.admission.recheck();
+      tamer.check();
       void this.reconcile();
     }, 4_000);
     // 附件三天后自动删除：启动时清一次，之后每小时一次

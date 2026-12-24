@@ -273,6 +273,26 @@ def relax_memory_limits():
             log('%s 手动设置的内存上限未能移除（%s）。' % (unit, e))
 
 
+def limit_cpu(unit_name):
+    """网关 0.44.0 起：限制 CloudCLI 和网关（AI 及其脚本都在这两个服务里）的 CPU，AI 跑重活时 SSH 仍能登录。
+
+    - CPUQuota：各自最多用全部核的 75%；
+    - CPUWeight：CPU 不够分时 CloudCLI 只占默认服务（ssh 等）的一半。
+    set-property 立即作用于正在运行的服务，不重启、不中断对话；设置单独存放，重新安装 CloudCLI 不会丢。
+    """
+    quota = 'CPUQuota=%d%%' % ((os.cpu_count() or 1) * 75)
+    for unit, extra in ((unit_name, ['CPUWeight=50']), ('claudefans-gateway', [])):
+        try:
+            r = run(['systemctl', 'set-property', unit, quota] + extra, check=False)
+            error = r.stderr.strip() if r.returncode else ''
+        except (OSError, subprocess.SubprocessError) as e:
+            error = str(e)
+        if error:
+            log('%s 的 CPU 上限未能设置（%s），不影响网关安装。' % (unit, error))
+        else:
+            log('%s 最多使用全部 CPU 的 75%%。' % unit)
+
+
 def stop_legacy(user):
     """停掉开发阶段在 tmux 里手动运行的网关（同一端口），由 systemd 接管。"""
     if run(['runuser', '-u', user, '--', 'tmux', '-L', 'claudefans', 'has-session'], check=False).returncode == 0:
@@ -363,6 +383,8 @@ def install(options):
             shutil.copy2(previous, target)
             run(['systemctl', 'restart', 'claudefans-gateway'], check=False)
         raise InstallError('health_failed', '网关启动后健康检查未通过，已回滚。日志：\n' + journal)
+
+    limit_cpu(unit_name)
 
     # 新版已在运行：先登记清单（证书申请失败时管理端也能看到新版本和新地址）
     manifest = {'version': version, 'user': user, 'home': home, 'node': str(node), 'bundle': str(target),

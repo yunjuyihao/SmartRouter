@@ -8,6 +8,7 @@ SmartRouter 新增：安装 CloudCLI 时自动创建网页账户（密码只存 
 部署模块单独一步"安装 Codex"（直接装最新版，终端输入 codex），维护模块"检查并更新 GPT 模型"负责升级和模型清单。
 维护模块"检查并更新 Claude Code"：装官方最新版（新模型先在最新版里提供），不重启 CloudCLI。
 部署模块"安装 Antigravity"：用 Google 官方安装脚本给工作用户装 agy（之后它自己后台更新），网关直接通过 agy acp 调用。
+部署模块"SSH 防爆破"：fail2ban，同一 IP 输错 3 次密码封 1 小时。
 """
 import fcntl,hashlib,ipaddress,json,os,pwd,re,secrets,shutil,subprocess,sys,time,tempfile
 from pathlib import Path
@@ -27,7 +28,7 @@ def error_code(error):
     if isinstance(error,subprocess.TimeoutExpired):return 'timeout'
     return 'operation_failed'
 
-LONG_OPERATIONS={'account','localization','desktop','chrome','input','input_remove','claude','claude_update','ssh','cloud','codex','codex_models','agy'}
+LONG_OPERATIONS={'account','localization','desktop','chrome','input','input_remove','claude','claude_update','ssh','cloud','codex','codex_models','agy','ssh_guard'}
 INPUT_PACKAGES=['fcitx5','fcitx5-pinyin','fcitx5-frontend-gtk3','fcitx5-frontend-qt5']
 INPUT_AUTOSTART='.config/autostart/fcitx5.desktop'
 INPUT_DESKTOP='[Desktop Entry]\nType=Application\nName=Fcitx5\nExec=fcitx5 -d\nTerminal=false\n'
@@ -368,6 +369,7 @@ def inspect():
     pinyin=account_ok and package_installed('fcitx5-pinyin')
     managed_input=account_ok and (user_read(INPUT_AUTOSTART)==INPUT_DESKTOP or owns_pinyin())
     agy_version=version(h/AGY_BIN) if account_ok else ''
+    guard=ssh_guard_status()
     statuses={
       'account':account_ok and bool(a.get('hostname')) and a['hostname']==os.uname().nodename,
       'localization':localized,
@@ -379,6 +381,7 @@ def inspect():
       'codex':codex_installed(),
       'codex_models':bool(codex_state().get('models')) and codex_state().get('codexVersion')==package_version('@openai/codex'),
       'agy':bool(agy_version),
+      'ssh_guard':guard is not None,
     }
     # 只列出服务商分配的公网 IPv4：排除私有地址，以及 WireGuard/Docker 等虚拟网卡上的地址
     virtual=('wg','tun','tap','docker','br-','veth','virbr','lo','tailscale','zt')
@@ -406,7 +409,7 @@ def inspect():
       'claudeVersion':version(h/'.local/bin/claude'),'desktopReady':statuses['desktop'],
       'cloudReady':active('safe-code-cloudcli'),
       'codexVersion':package_version('@openai/codex'),'codexModels':codex_state().get('models') or [],'codexModelsAt':codex_state().get('at'),'codexModelsVersion':codex_state().get('codexVersion',''),
-      'agyVersion':agy_version,'agyLoggedIn':account_ok and (h/AGY_TOKEN).is_file(),
+      'agyVersion':agy_version,'agyLoggedIn':account_ok and (h/AGY_TOKEN).is_file(),'sshGuard':guard,
       'rebootRequired':Path('/var/run/reboot-required').exists(),'inputManaged':managed_input,'inputPinyinInstalled':pinyin,
       'ipPolicy':policy,'activeJobs':active_jobs() if os.geteuid()==0 else []}
 
@@ -1158,9 +1161,90 @@ def setup_cloud_account():
 # credential checks apply. Print only the outcome and the verified web login over SSH.
 
 
+SSH_GUARD_JAIL=Path('/etc/fail2ban/jail.d/zz-smartrouter.local')
+SSH_GUARD_LOGIN=Path('/etc/ssh/sshd_config.d/10-smartrouter.conf')
+SSH_GUARD_TRIES=3
+SSH_GUARD_SECONDS=3600
+
+def ssh_client():
+    """管理端这条 SSH 连接的（来源 IP，服务器端口）。sudo 会清掉环境变量，所以沿父进程往上找。"""
+    pid=os.getpid()
+    for _ in range(12):
+        try:
+            for item in Path('/proc/'+str(pid)+'/environ').read_bytes().split(b'\0'):
+                if item.startswith(b'SSH_CONNECTION='):
+                    parts=item.split(b'=',1)[1].decode().split()
+                    return str(ipaddress.ip_address(parts[0].split('%')[0])),int(parts[3])
+            pid=int(re.search(r'(?m)^PPid:\s+(\d+)',Path('/proc/'+str(pid)+'/status').read_text())[1])
+        except (OSError,ValueError,IndexError,TypeError):return None,None
+        if pid<=1:break
+    return None,None
+
+def replace_checked(path,content,check):
+    """写入配置并检查；检查不通过就恢复原样再报错。"""
+    before=path.read_text() if path.exists() else None
+    write(path,content)
+    try:check()
+    except Exception:
+        if before is None:path.unlink(missing_ok=True)
+        else:write(path,before)
+        raise
+
+def ssh_guard_status():
+    """SSH 防爆破是否在工作、封了多少 IP；没装或没在运行时返回 None。"""
+    if not SSH_GUARD_JAIL.exists() or not shutil.which('fail2ban-client'):return None
+    try:p=run(['fail2ban-client','status','sshd'],False,timeout=10)
+    except subprocess.TimeoutExpired:return None
+    now=re.search(r'Currently banned:\s*(\d+)',p.stdout);total=re.search(r'Total banned:\s*(\d+)',p.stdout)
+    return {'banned':int(now[1]),'total':int(total[1])} if p.returncode==0 and now and total else None
+
+def setup_ssh_guard(options):
+    """SSH 防爆破：fail2ban 盯着登录日志，同一 IP 输错 3 次就封 1 小时（只封 SSH 端口，不影响网关）。
+    管理端当前的 IP 加入白名单。另外放宽"同时登录中"的连接数，免得扫描的人占满名额、自己反而连不上。"""
+    apt(['fail2ban','python3-systemd','nftables'])
+    ports={int(x) for x in re.findall(r'(?m)^port (\d+)$',run(['sshd','-T'],False).stdout)}
+    if options.get('sshPort'):ports.add(int(options['sshPort']))
+    ports=','.join(str(x) for x in sorted(ports or {22}))
+    trusted=['127.0.0.1/8','::1']
+    if options.get('clientIp'):trusted.append(str(ipaddress.ip_address(options['clientIp'])))
+    jail='\n'.join(['# SmartRouter 管理端生成，重新安装"SSH 防爆破"时会覆盖','[sshd]','enabled = true','backend = systemd','mode = normal',
+        'port = '+ports,'banaction = nftables-multiport','maxretry = '+str(SSH_GUARD_TRIES),'findtime = '+str(SSH_GUARD_SECONDS),'bantime = '+str(SSH_GUARD_SECONDS),
+        'ignoreip = '+' '.join(trusted),''])
+    def start():
+        run(['fail2ban-client','-t'])
+        run(['systemctl','enable','fail2ban'])
+        run(['systemctl','restart','fail2ban'])
+        wanted=[('maxretry',SSH_GUARD_TRIES),('bantime',SSH_GUARD_SECONDS)]
+        for _ in range(20):
+            if all(run(['fail2ban-client','get','sshd',k],False).stdout.strip()==str(v) for k,v in wanted):return
+            time.sleep(1)
+        raise RuntimeError('fail2ban 没有按设定运行，已恢复原来的配置。可在服务器上运行 journalctl -u fail2ban 查看原因。')
+    try:replace_checked(SSH_GUARD_JAIL,jail,start)
+    except Exception:
+        run(['systemctl','restart','fail2ban'],False)
+        raise
+    log('防爆破已启用：同一 IP 1 小时内输错 '+str(SSH_GUARD_TRIES)+' 次密码，封禁 1 小时（SSH 端口 '+ports+'）。')
+    log('管理端当前的 IP '+trusted[2]+' 已加入白名单，不会被封。' if len(trusted)>2 else '没有识别出管理端的 IP，未加白名单。')
+    try:relax_ssh_login()
+    except Exception as error:log('放宽 SSH 登录名额没有成功，已恢复原样，不影响防爆破：'+str(error)[-300:])
+
+def relax_ssh_login():
+    main_config=Path('/etc/ssh/sshd_config').read_text()
+    if not re.search(r'(?mi)^\s*Include\s+.*sshd_config\.d/\*\.conf',main_config):
+        log('这台服务器的 SSH 配置不读取 sshd_config.d，未调整登录名额。');return
+    def check():
+        run(['sshd','-t'])
+        run(['systemctl','reload','ssh'])
+    replace_checked(SSH_GUARD_LOGIN,'# SmartRouter 管理端生成：扫描的人多时，仍给正常登录留出名额\nMaxStartups 60:30:200\nLoginGraceTime 60\n',check)
+    if re.search(r'(?m)^maxstartups 60:30:200$',run(['sshd','-T'],False).stdout):log('SSH 同时登录名额已放宽，扫描的人不容易再把正常连接挤掉。')
+    else:log('SSH 登录名额另有设置在起作用，保持不变。')
+
 def start_job(request):
     operation=request.get('op')
     if operation not in LONG_OPERATIONS:raise RuntimeError('此操作不能作为后台安装任务。')
+    if operation=='ssh_guard':  # 后台任务里看不到 SSH 连接，先在这里记下来
+        client,port=ssh_client()
+        request={**request,'options':{'clientIp':client,'sshPort':port}}
     job=secrets.token_hex(16);directory=STATE/'jobs'/job;directory.mkdir(mode=0o700,parents=True)
     request={**request,'background':False,'jobId':job}
     write(directory/'request.json',json.dumps(request),0o600)
@@ -1291,7 +1375,7 @@ def main():
             if op=='ip_commit':result(network.commit(options['token']));return
             if op=='ip_rollback':result(network.rollback(options['token']));return
             raise RuntimeError('未知网络操作。')
-        mapping={'account':setup_account,'localization':setup_locale,'desktop':setup_desktop,'chrome':setup_chrome,'input':setup_input,'input_remove':remove_input,'claude':setup_claude,'claude_update':setup_claude_update,'cloud':setup_cloud,'codex':setup_codex,'codex_models':setup_codex_models,'agy':setup_agy}
+        mapping={'account':setup_account,'localization':setup_locale,'desktop':setup_desktop,'chrome':setup_chrome,'input':setup_input,'input_remove':remove_input,'claude':setup_claude,'claude_update':setup_claude_update,'cloud':setup_cloud,'codex':setup_codex,'codex_models':setup_codex_models,'agy':setup_agy,'ssh_guard':setup_ssh_guard}
         if op not in mapping:raise RuntimeError('未知部署操作。')
         log('开始部署：'+op)
         if (op=='account' and not read_config()) or op in ['localization','desktop','chrome','input','claude','cloud']:
