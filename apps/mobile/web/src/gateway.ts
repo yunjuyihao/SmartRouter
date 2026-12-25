@@ -145,7 +145,8 @@ export class MobileGateway {
         return;
       }
     }
-    if (this.status === 'reconnecting') {
+    // 已经在连的（还没连上）不再另开一条，否则两条都会连上
+    if (this.status === 'reconnecting' && (!this.socket || resume)) {
       clearTimeout(this.retryTimer);
       this.connect();
     }
@@ -172,6 +173,12 @@ export class MobileGateway {
 
   private connect() {
     if (!this.running) return;
+    clearTimeout(this.retryTimer);
+    // 旧连接还在就先关掉，同一时间只留一条
+    const old = this.socket;
+    this.socket = undefined;
+    this.socketOpen = false;
+    old?.close(4000, 'reconnect');
     this.setStatus(this.attempts === 0 && this.status !== 'reconnecting' ? 'connecting' : 'reconnecting', this.lastError);
     let opened = false;
     const socket = openSocket(this.pinned, '/v1/ws?client=mobile', {

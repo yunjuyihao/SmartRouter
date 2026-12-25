@@ -300,10 +300,15 @@ export class ChatHub {
     for (const b of this.bridges) if (b.key.id === keyId && b.clientOpen()) b.notify(frame);
   }
 
-  /** 只发给这把 Key 最新的一个在线客户端（例如请它代发一条消息，避免多端重复发送）。 */
-  notifyOne(keyId: string, frame: Frame): boolean {
-    const bridge = [...this.bridges].reverse().find((b) => b.key.id === keyId && b.clientOpen());
+  /**
+   * 没赶上这一轮的插话：请一台设备作为下一条消息代发（优先打开着这个对话的，避免多端重复发送）。
+   * 其他打开着这个对话的设备也告诉一声（不带内容，不会代发），否则当初发插话的那台会一直显示"发送中"。
+   */
+  fallbackInterject(keyId: string, sessionId: string, frame: Frame): boolean {
+    const online = [...this.bridges].reverse().filter((b) => b.key.id === keyId && b.clientOpen());
+    const bridge = online.find((b) => b.watches(sessionId)) ?? online[0];
     if (!bridge) return false;
+    this.notifyWatchers(keyId, sessionId, { kind: frame.kind, sessionId, clientMessageIds: frame.clientMessageIds }, bridge);
     bridge.notify(frame);
     return true;
   }
@@ -676,7 +681,7 @@ class Bridge implements TunnelPeer {
       }
       // Antigravity：这一轮进行中直接再发一条，agy 在当前步骤之后看到它并接着做
       if (ctx.agy?.has(sessionId)) {
-        if (ctx.agy.steer(sessionId, content, clientMessageId)) return this.hub.notifyAll(this.key.id, { kind: 'cf_interject_delivered', sessionId, clientMessageIds: [clientMessageId] });
+        if (ctx.agy.steer(sessionId, content, clientMessageId)) return this.hub.notifyAll(this.key.id, { kind: 'cf_interject_delivered', sessionId, clientMessageIds: [clientMessageId], items: [{ id: clientMessageId, clientMessageId, text: content }] });
         return this.send({ kind: 'cf_interject_fallback', sessionId, clientMessageIds: [clientMessageId], content, options: this.hub.lastOptions.get(sessionId) ?? null });
       }
       await ctx.interjections.submit(this.key.id, sessionId, content, clientMessageId);
@@ -776,6 +781,8 @@ class Bridge implements TunnelPeer {
         // 优先用发起者自己的连接，这样流式事件直接送达；发起者已掉线则改用同 Key 的其他连接或网关自有连接。
         const target = this.clientOpen() && this.upstream?.readyState !== WebSocket.CLOSED ? this : this.hub.liveBridge(keyId);
         this.hub.runDispatched(sessionId, keyId);
+        // CloudCLI 的实时事件里没有用户消息：别的设备打开着这个对话时，由网关告诉它们发了什么，不必等这一轮结束
+        this.hub.notifyWatchers(keyId, sessionId, { kind: 'cf_user_message', sessionId, clientMessageId, content: original, attachments }, this);
         if (clientMessageId) this.hub.lastDispatch.set(sessionId, { clientMessageId, at: Date.now() });
         if (target) target.forward(outbound);
         else void this.hub.dispatchViaGateway(outbound).catch((error) => ctx.log(`派发失败 ${sessionId}: ${(error as Error).message}`));
@@ -832,6 +839,8 @@ class Bridge implements TunnelPeer {
       if (last && Date.now() - last.at < 60_000) {
         frame.clientMessageId = last.clientMessageId;
         this.hub.lastDispatch.delete(sessionId as string);
+        // 没发出去：别的设备上刚显示的那条也要拿掉
+        this.hub.notifyWatchers(this.key.id, sessionId as string, { kind: 'cf_user_message', sessionId, clientMessageId: last.clientMessageId, refused: true }, this);
       }
     }
     // 用户消息的回显只留原话，不带附加的说明

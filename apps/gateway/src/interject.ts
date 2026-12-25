@@ -220,7 +220,7 @@ export class Interjections {
     for (const list of delivered.values()) {
       const first = list[0]!;
       this.record(first.sessionId, list.map((p) => ({ id: p.id, text: p.text, deliveredAt: Date.now() })));
-      this.ctx.notify(first.keyId, { kind: 'cf_interject_delivered', sessionId: first.sessionId, clientMessageIds: list.map((p) => p.clientMessageId) });
+      this.ctx.notify(first.keyId, { kind: 'cf_interject_delivered', sessionId: first.sessionId, clientMessageIds: list.map((p) => p.clientMessageId), items: list.map((p) => ({ id: p.id, clientMessageId: p.clientMessageId, text: p.text })) });
     }
     if (!this.pending.size && this.timer) {
       clearInterval(this.timer);

@@ -45,7 +45,7 @@ async function confirmLeave(modal: ModalApi, conn: ConnState, target: string): P
       content: (
         <>
           {conn.outbox > 0 && <div>有 {conn.outbox} 条消息还没送到服务器，切换后不会再发出，需要重新发送。</div>}
-          {running.length > 0 && <div>当前 Key 还有 {running.length} 个对话在运行或排队。切换后约 45 秒，网关会停止这些任务（45 秒内切回来不受影响）。</div>}
+          {running.length > 0 && <div>当前 Key 还有 {running.length} 个对话在运行或排队。切换后约 45 秒，网关会停止这些任务（45 秒内切回来，或手机还连着这把 Key 时不受影响）。</div>}
         </>
       ),
       okText: '仍然切换',

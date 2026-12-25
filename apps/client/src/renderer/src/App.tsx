@@ -10,6 +10,7 @@ import { Sidebar, sessionTitle } from './components/Sidebar';
 import { UsagePanel } from './components/UsagePanel';
 import { installChatCopyHandler } from './rich/copyAsWord';
 import { applyFontSettings } from './settings';
+import { upsertSession } from './projects';
 import { cleanError } from './util';
 
 const DEFAULT_SHORTCUTS: AppSettings['shortcuts'] = { send: 'Enter', newline: 'Shift+Enter' };
@@ -69,15 +70,74 @@ export function App() {
     return cf.conn.onState(update);
   }, []);
 
+  /** 每次重新读取列表加一：侧栏据此清空另外加载的较早对话 */
+  const [listVersion, setListVersion] = useState(0);
+  const refreshing = useRef(0);
+  const soon = useRef<ReturnType<typeof setTimeout>>(undefined);
   const refresh = useCallback(async () => {
     const key = keyNow.current;
+    const turn = ++refreshing.current;
+    clearTimeout(soon.current);
     try {
       const list = await cf.api.projects();
-      if (keyNow.current === key) setProjects(list);
+      // 同时读了几次时只用最后一次的
+      if (keyNow.current !== key || turn !== refreshing.current) return;
+      setProjects(list);
+      setListVersion((v) => v + 1);
     } catch (e) {
-      if (keyNow.current === key) message.error(cleanError(e));
+      if (keyNow.current === key && turn === refreshing.current) message.error(cleanError(e));
     }
   }, [message]);
+
+  // 同一把 Key 的另一台设备（手机或电脑）新建、改名、删除了项目或对话，或在某个对话里发了消息：这边的列表跟着变
+  const now = useRef({ projects, active });
+  now.current = { projects, active };
+  useEffect(() => {
+    const later = (ms: number) => {
+      clearTimeout(soon.current);
+      soon.current = setTimeout(() => void refresh(), ms);
+    };
+    /** 列表里没有的对话问过一次就先不再问；同一个对话一分钟内最多往前挪一次，免得列表一直跳 */
+    const asked = new Map<string, number>();
+    const moved = new Map<string, number>();
+    const due = (map: Map<string, number>, id: string, ms: number) => {
+      if (Date.now() - (map.get(id) ?? 0) < ms) return false;
+      map.set(id, Date.now());
+      return true;
+    };
+    const off = cf.chat.onFrame((f) => {
+      if (f.kind === 'cf_projects_changed') {
+        later(500);
+        const gone = () => {
+          const a = now.current.active;
+          return Boolean(a) && (a!.sessionId === f.removedSession || a!.projectId === f.removedProject);
+        };
+        // 自己删的随后就会关掉；稍等还开着，就是在另一台设备上删的
+        if (gone()) {
+          setTimeout(() => {
+            if (!gone()) return;
+            setActive(null);
+            message.info(f.removedProject ? '这个项目已在另一台设备上删除' : '这个对话已在另一台设备上删除');
+          }, 1_500);
+        }
+        return;
+      }
+      if (f.kind !== 'session_upserted' || typeof f.sessionId !== 'string') return;
+      const id = f.sessionId;
+      const known = now.current.projects.some((p) => p.sessions?.some((x) => x.id === id));
+      if (!known) return void (due(asked, id, 30_000) && later(800));
+      const info = f.session as { summary?: unknown } | undefined;
+      // Antigravity 的通知不带标题，重新读一次（只在开始、出标题和结束时有）
+      if (!info) return later(800);
+      const summary = typeof info.summary === 'string' ? info.summary : undefined;
+      const front = due(moved, id, 60_000);
+      setProjects((list) => upsertSession(list, id, summary, front));
+    });
+    return () => {
+      off();
+      clearTimeout(soon.current);
+    };
+  }, [refresh, message]);
 
   // 换了一把 Key：清掉上一把 Key 的项目列表和打开的对话
   const [shownKey, setShownKey] = useState<string | null>(null);
@@ -143,6 +203,7 @@ export function App() {
         key={keyed}
         conn={conn}
         projects={projects}
+        listVersion={listVersion}
         active={active}
         onOpen={openHere}
         onRefresh={() => void refresh()}

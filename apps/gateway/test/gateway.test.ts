@@ -942,6 +942,9 @@ describe('gateway', () => {
     phone.ws.send(JSON.stringify({ type: 'chat.send', sessionId, content: 'hi', clientMessageId: 'sync0' }));
     await phone.next((f) => f.kind === 'complete' && f.sessionId === sessionId);
     await new Promise((r) => setTimeout(r, 100));
+    // 另一台设备不必等这一轮结束就能看到发了什么，而且只有原话
+    expect(await pc.next((f) => f.kind === 'cf_user_message' && f.clientMessageId === 'sync0')).toMatchObject({ sessionId, content: 'hi' });
+    expect(phone.frames.some((f) => f.kind === 'cf_user_message')).toBe(false);
     pc.frames.length = 0;
     phone.frames.length = 0;
     // 手机发起新的一轮：电脑同样收到正在运行和流式输出
@@ -958,6 +961,50 @@ describe('gateway', () => {
     expect(pc.frames.some((f) => f.sessionId === other && f.kind !== 'session_upserted')).toBe(false);
     phone.ws.close();
     pc.ws.close();
+  });
+
+  it('tells every device of the key when projects or conversations change, and no other key', async () => {
+    const pc = await client(secretA);
+    const phone = await client(secretA, true);
+    const stranger = await client(secretB);
+    for (const c of [pc, phone, stranger]) await c.next((f) => f.kind === 'cf_hello');
+    const changed = async (act: () => Promise<unknown>) => {
+      pc.frames.length = 0;
+      phone.frames.length = 0;
+      await act();
+      const frame = await phone.next((f) => f.kind === 'cf_projects_changed');
+      expect(await pc.next((f) => f.kind === 'cf_projects_changed')).toEqual(frame);
+      return frame;
+    };
+    let projectId = '';
+    let sessionId = '';
+    await changed(async () => (projectId = (await api(secretA, 'POST', '/v1/projects', { name: '同步' })).body.project.projectId));
+    await changed(async () => (sessionId = (await api(secretA, 'POST', '/v1/sessions', { projectId })).body.sessionId));
+    await changed(() => api(secretA, 'PUT', `/v1/projects/${projectId}/folder`, { folder: 'C:\\sync' }));
+    await changed(() => api(secretA, 'PUT', `/v1/sessions/${sessionId}`, { summary: '新名字' }));
+    expect(await changed(() => api(secretA, 'DELETE', `/v1/sessions/${sessionId}`))).toMatchObject({ removedSession: sessionId });
+    expect(await changed(() => api(secretA, 'DELETE', `/v1/projects/${projectId}`))).toMatchObject({ removedProject: projectId });
+    expect(stranger.frames.some((f) => f.kind === 'cf_projects_changed')).toBe(false);
+    for (const c of [pc, phone, stranger]) c.ws.close();
+  });
+
+  it('hands an interjection that missed the turn to one device only and tells the others', async () => {
+    const sessionId = (await api(secretA, 'POST', '/v1/sessions', { projectId: projectA })).body.sessionId;
+    const phone = await client(secretA, true);
+    const pc = await client(secretA);
+    const idle = await client(secretA, true); // 最后连上，但没打开这个对话
+    for (const c of [phone, pc, idle]) await c.next((f) => f.kind === 'cf_hello');
+    for (const c of [phone, pc]) {
+      c.ws.send(JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId, lastSeq: 0 }] }));
+      await c.next((f) => f.kind === 'chat_subscribed' && f.sessionId === sessionId);
+    }
+    expect(gateway.hub.fallbackInterject(gateway.state.keys()[0]!.id, sessionId, { kind: 'cf_interject_fallback', sessionId, clientMessageIds: ['x1'], content: '补充' })).toBe(true);
+    expect((await pc.next((f) => f.kind === 'cf_interject_fallback')).content).toBe('补充');
+    const told = await phone.next((f) => f.kind === 'cf_interject_fallback');
+    expect(told.clientMessageIds).toEqual(['x1']);
+    expect(told.content).toBeUndefined();
+    expect(idle.frames.some((f) => f.kind === 'cf_interject_fallback')).toBe(false);
+    for (const c of [phone, pc, idle]) c.ws.close();
   });
 
   it('pushes the cached server quota to clients when they connect and whenever it is read', async () => {

@@ -170,6 +170,31 @@ describe('chat reducer', () => {
     expect(s.items[s.items.length - 1]).toMatchObject({ type: 'notice', level: 'error' });
   });
 
+  it('shows what another device sent right away, once, and takes it back when it was refused', () => {
+    const sent = { kind: 'cf_user_message', clientMessageId: 'p1', content: '手机发的', attachments: [{ path: '/assets/1.png', name: '1.png', kind: 'image' }] };
+    let s = applyFrame(applyFrame(emptyChat(), sent), sent);
+    expect(s.running).toBe(true);
+    expect(s.items).toMatchObject([{ type: 'user', text: '手机发的', attachments: [{ name: '1.png' }] }]);
+    // 重读历史后只留服务器记录里的那条
+    const history = fromHistory([{ kind: 'text', role: 'user', id: 'h1', content: '手机发的' }]);
+    expect(keepPending(s.items, history, new Set(['h1']))).toEqual([]);
+    s = applyFrame(s, { kind: 'cf_user_message', clientMessageId: 'p1', refused: true });
+    expect(s.items).toEqual([]);
+    // 排队的消息已经显示过：轮到它时不再多一条
+    s = applyFrame(emptyChat(), { kind: 'cf_queued', position: 1, clientMessageId: 'p2', content: '排队的' });
+    s = applyFrame(s, { kind: 'cf_user_message', clientMessageId: 'p2', content: '排队的' });
+    expect(s).toMatchObject({ queuePosition: null, running: true });
+    expect(s.items).toHaveLength(1);
+  });
+
+  it('shows interjections delivered from another device, without repeating its own', () => {
+    let s = addUserMessage(emptyChat(), '我的', 'c1', undefined, true);
+    const f = { kind: 'cf_interject_delivered', clientMessageIds: ['c1', 'c2'], items: [{ id: 'a', clientMessageId: 'c1', text: '我的' }, { id: 'b', clientMessageId: 'c2', text: '手机的' }] };
+    s = applyFrame(applyFrame(s, f), f);
+    expect(s.items.map((i) => i.id)).toEqual(['c1', 'ij-b']);
+    expect(s.items.every((i) => i.type === 'user' && !i.pending)).toBe(true);
+  });
+
   it('merges delivered interjections back into history by time', () => {
     const items = mergeInterjections(
       fromHistory([

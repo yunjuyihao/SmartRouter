@@ -179,6 +179,10 @@ export function applyFrame(state: ChatState, f: Frame): ChatState {
   switch (f.kind) {
     case 'cf_queued':
       return { ...withQueued(s, f), running: false, queuePosition: Number(f.position) || 1, queue: queueOf(f) };
+    case 'cf_user_message':
+      // 别的设备在这个对话里发了一条：立即显示，这一轮随后开始。refused 表示它没能发出去
+      if (f.refused === true) return { ...s, items: s.items.filter((i) => !(i.type === 'user' && i.clientMessageId && i.clientMessageId === f.clientMessageId)) };
+      return { ...withQueued(s, f), queuePosition: null, running: true };
     case 'cf_not_queued':
       // 断线期间已经轮到它了（或已结束）：去掉排队提示，内容以服务器记录为准
       return s.queuePosition == null ? s : { ...s, queuePosition: null, running: false, needsReload: true, items: settlePending(s.items) };
@@ -207,9 +211,13 @@ export function applyFrame(state: ChatState, f: Frame): ChatState {
       // delivered：Claude 已在这一轮中看到；fallback：这一轮已结束，改作下一条消息发出（回显后去掉"发送中"）
       const ids = new Set(Array.isArray(f.clientMessageIds) ? (f.clientMessageIds as unknown[]).map(String) : []);
       const delivered = f.kind === 'cf_interject_delivered';
+      // 别的设备发的插话：送达后在这里也显示出来（ID 与历史记录里的一致，重读后不会重复）
+      const others = (delivered && Array.isArray(f.items) ? (f.items as Array<Record<string, unknown>>) : [])
+        .filter((x) => !s.items.some((i) => i.type === 'user' && (i.clientMessageId === x.clientMessageId || i.id === `ij-${String(x.id)}`)))
+        .map((x): ChatItem => ({ type: 'user', id: `ij-${String(x.id)}`, text: textOf(x.text), interject: true }));
       return {
         ...s,
-        items: s.items.map((i) => (i.type === 'user' && i.interject && i.clientMessageId && ids.has(i.clientMessageId) ? (delivered ? { ...i, pending: false } : { ...i, interject: false }) : i)),
+        items: [...s.items.map((i) => (i.type === 'user' && i.interject && i.clientMessageId && ids.has(i.clientMessageId) ? (delivered ? { ...i, pending: false } : { ...i, interject: false }) : i)), ...others],
       };
     }
     case 'cf_stop_status': {

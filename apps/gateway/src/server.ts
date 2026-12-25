@@ -360,7 +360,7 @@ export class Gateway {
       codexBin: config.codexBin,
       notify: (keyId, frame) => this.hub.notifyAll(keyId, frame),
       // 这一轮已结束：请一个在线客户端用该会话上次的选项把插话作为下一条消息发出
-      fallback: (keyId, frame) => this.hub.notifyOne(keyId, { ...frame, options: this.hub.lastOptions.get(String(frame.sessionId)) ?? null }),
+      fallback: (keyId, frame) => this.hub.fallbackInterject(keyId, String(frame.sessionId), { ...frame, options: this.hub.lastOptions.get(String(frame.sessionId)) ?? null }),
       log,
     });
     this.stopGuard = new StopGuard({
@@ -403,6 +403,12 @@ export class Gateway {
     for (const [id, v] of Object.entries(this.admission.snapshot().perKey)) out[id] = { ...v, background: 0 };
     for (const keyId of this.backgroundOwners.values()) (out[keyId] ??= { active: 0, queued: 0, background: 0 }).background++;
     return out;
+  }
+
+  /** 这把 Key 的项目或对话列表有变化：告诉它在线的全部设备，电脑和手机的列表保持一致 */
+  private listChanged(keyId: string, extra: { removedProject?: string; removedSession?: string } = {}) {
+    this.ownership.invalidate();
+    this.hub.notifyAll(keyId, { kind: 'cf_projects_changed', ...extra });
   }
 
   /**
@@ -552,6 +558,7 @@ export class Gateway {
       const folder = body.folder === undefined ? undefined : validFolderOr400(body.folder);
       const project = await own.createProject(key, body.name);
       if (folder) this.state.setFolder(key.id, project.path, folder);
+      this.listChanged(key.id);
       return json(res, 201, { project: withFolder(project) });
     }
     if ((method === 'PUT' || method === 'DELETE') && (m = path.match(/^\/v1\/projects\/([\w-]+)$/))) {
@@ -564,7 +571,7 @@ export class Gateway {
         // 归档（CloudCLI 的删除）：从列表隐藏，不删除磁盘上的文件与对话记录
         await this.cloud.request('DELETE', `/api/projects/${project.projectId}`);
       }
-      own.invalidate();
+      this.listChanged(key.id, method === 'DELETE' ? { removedProject: project.projectId } : {});
       return json(res, 200, { ok: true });
     }
     if (method === 'GET' && path === '/v1/quota') {
@@ -623,6 +630,7 @@ export class Gateway {
       const project = await own.project(key, m[1]!);
       const folder = validFolderOr400((await readBody(req)).folder);
       this.state.setFolder(key.id, project.path, folder);
+      this.listChanged(key.id);
       return json(res, 200, { project: withFolder(project) });
     }
     if (method === 'GET' && (m = path.match(/^\/v1\/projects\/([\w-]+)\/sessions$/))) {
@@ -649,6 +657,7 @@ export class Gateway {
         // Antigravity 对话不经 CloudCLI：网关自己记录，第一次发消息时才在 agy 里建对话
         if (!this.agy.status().installed) throw new UpstreamError(409, '服务器上没有安装 Antigravity', 'PROVIDER_UNAVAILABLE');
         const s = this.agy.create(project.path);
+        this.listChanged(key.id);
         return json(res, 201, { sessionId: s.id, provider: 'agy', projectPath: project.path });
       }
       const created = await this.cloud.data<{ sessionId: string }>('POST', '/api/providers/sessions', {
@@ -657,6 +666,7 @@ export class Gateway {
         initialMessage: typeof body.initialMessage === 'string' ? body.initialMessage.slice(0, 2000) : '',
       });
       own.rememberSession(created.sessionId, project.path, body.provider === 'codex' ? 'codex' : 'claude');
+      this.listChanged(key.id);
       return json(res, 201, created);
     }
     if (method === 'GET' && path === '/v1/running') {
@@ -760,10 +770,12 @@ export class Gateway {
         if (method === 'PUT' && !sub) {
           const summary = String((await readBody(req)).summary ?? '').trim().slice(0, 200);
           this.agy.rename(sessionId, summary);
+          this.listChanged(key.id);
           return json(res, 200, { sessionId, summary });
         }
         if (method === 'DELETE' && !sub) {
           this.agy.archive(sessionId);
+          this.listChanged(key.id, { removedSession: sessionId });
           return json(res, 200, { sessionId, archived: true });
         }
       }
@@ -786,10 +798,16 @@ export class Gateway {
       if (method === 'GET' && !sub) return json(res, 200, await this.cloud.data('GET', `/api/providers/sessions/${sessionId}`));
       if (method === 'PUT' && !sub) {
         const body = await readBody(req);
-        return json(res, 200, await this.cloud.data('PUT', `/api/providers/sessions/${sessionId}`, { summary: String(body.summary ?? '').slice(0, 200) }));
+        const renamed = await this.cloud.data('PUT', `/api/providers/sessions/${sessionId}`, { summary: String(body.summary ?? '').slice(0, 200) });
+        this.listChanged(key.id);
+        return json(res, 200, renamed);
       }
       // 只归档，不从磁盘删除对话记录。
-      if (method === 'DELETE' && !sub) return json(res, 200, await this.cloud.data('DELETE', `/api/providers/sessions/${sessionId}`));
+      if (method === 'DELETE' && !sub) {
+        const archived = await this.cloud.data('DELETE', `/api/providers/sessions/${sessionId}`);
+        this.listChanged(key.id, { removedSession: sessionId });
+        return json(res, 200, archived);
+      }
     }
     if (method === 'GET' && path === '/v1/models') {
       if (url.searchParams.get('provider') === 'agy') return json(res, 200, { provider: 'agy', models: { OPTIONS: await this.agy.models() } });
@@ -854,12 +872,16 @@ export class Gateway {
       case 'keys.delete':
         this.state.remove(id);
         return { id };
-      case 'keys.assignProject':
-        this.ownership.invalidate();
-        return this.state.assignProject(id, String(request.path ?? ''));
-      case 'keys.unassignProject':
-        this.ownership.invalidate();
-        return this.state.unassignProject(id, String(request.path ?? ''));
+      case 'keys.assignProject': {
+        const assigned = this.state.assignProject(id, String(request.path ?? ''));
+        this.listChanged(id);
+        return assigned;
+      }
+      case 'keys.unassignProject': {
+        const unassigned = this.state.unassignProject(id, String(request.path ?? ''));
+        this.listChanged(id);
+        return unassigned;
+      }
       case 'usage.summary': {
         const days = Math.min(90, Math.max(1, Number(request.days ?? 30) || 30));
         const tz = Number(request.tz ?? -480);

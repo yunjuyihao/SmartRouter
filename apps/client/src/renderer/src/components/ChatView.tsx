@@ -588,7 +588,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
           {state.permissions.map((p) => (
             <PermissionCard key={p.requestId} permission={p} disabled={!online} />
           ))}
-          {conn.status === 'reconnecting' && <Alert className="notice" type="warning" showIcon message="与服务器的连接中断，正在重连。45 秒内连回来，任务照常继续并补上错过的内容；超过 45 秒仍未连上，服务器会停止这把 Key 的任务。" />}
+          {conn.status === 'reconnecting' && <Alert className="notice" type="warning" showIcon message={mobile ? '与服务器的连接中断，正在重连。正在运行的任务不受影响，连上后自动补上错过的内容。' : '与服务器的连接中断，正在重连。45 秒内连回来，任务照常继续并补上错过的内容；超过 45 秒仍未连上，服务器会停止这把 Key 的任务（手机还连着时不会停）。'} />}
         </div>
       </div>
       <MessageNavigation scroller={scroller} onBottom={() => (stick.current = true)} focus={focus} onFocus={toggleFocus} />

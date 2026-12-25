@@ -93,7 +93,8 @@ function base64ToBytes(b64: string): Uint8Array {
 /** HTTPS 请求（body 为文本，或 bodyBase64 为二进制）。网络错误抛异常，HTTP 错误照常返回状态码。 */
 export async function request(t: Endpoint, req: { method: string; path: string; body?: string; bodyBase64?: string; contentType?: string; timeoutMs?: number }): Promise<HttpReply> {
   sameOrigin(t);
-  const headers: Record<string, string> = { authorization: 'Bearer ' + t.secret };
+  // 与安卓版一样标明是手机：网关据此不要求绑定电脑文件夹
+  const headers: Record<string, string> = { authorization: 'Bearer ' + t.secret, 'x-smartrouter-client': 'mobile' };
   let body: BodyInit | undefined;
   if (req.bodyBase64 !== undefined) {
     body = base64ToBytes(req.bodyBase64) as unknown as BodyInit;

@@ -64,6 +64,8 @@ export const sessionTitle = (s: SessionSummary) => (s.title || s.summary || '新
 interface Props {
   conn: ConnState;
   projects: Project[];
+  /** 列表每重新读取一次加一 */
+  listVersion: number;
   active: { projectId: string; sessionId: string } | null;
   onOpen(target: { projectId: string; sessionId: string } | null): void;
   onRefresh(): void;
@@ -89,7 +91,7 @@ function useRename() {
   };
 }
 
-export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKeys, onUsage, onSettings, onCollapse, onScheduled }: Props) {
+export function Sidebar({ conn, projects, listVersion, active, onOpen, onRefresh, onManageKeys, onUsage, onSettings, onCollapse, onScheduled }: Props) {
   const { message, modal } = AntApp.useApp();
   const { resolved, setMode } = useTheme();
   const rename = useRename();
@@ -111,7 +113,7 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
     }
   };
   // 项目列表刷新后，已加载的较早对话随之清空重新计算
-  useEffect(() => setOlder({}), [projects]);
+  useEffect(() => setOlder({}), [listVersion]);
 
   // 名称搜索旁边是 Key 快速切换
   const keyList = useKeyList(conn);
