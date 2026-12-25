@@ -14,7 +14,6 @@ import type {
   ProviderOption,
   QuotaView,
   RunningReply,
-  SavedKey,
   ScheduledMessage,
   SearchResult,
   SessionSummary,
@@ -22,21 +21,15 @@ import type {
 } from '@shared/types';
 import { runningList } from '@shared/types';
 import { GatewayHttpError, MobileGateway } from './gateway';
+import { PhoneKeys } from './keys';
 import { call, keepsAliveInBackground } from './native';
 import { parseTicket, type Ticket } from './ticket';
 
 const enc = encodeURIComponent;
-const KEY_SLOT = 'key';
 const SETTINGS = 'smartrouter.settings';
 const FONT_MIGRATED = 'smartrouter.mobileFont';
 /** 手机屏幕小：默认字号比电脑小 2 号 */
 const MOBILE_DEFAULTS: AppSettings = { ...DEFAULT_SETTINGS, fontSize: DEFAULT_SETTINGS.fontSize - 2 };
-
-interface StoredKey {
-  ticket: string;
-  name: string;
-  addedAt: number;
-}
 
 let client: MobileGateway | undefined;
 const stateListeners = new Set<(s: ConnState) => void>();
@@ -54,45 +47,54 @@ function requireClient(): MobileGateway {
   return client;
 }
 
-/** Key 用安卓 Keystore 加密保存（原生层），界面只拿到名称与地址。 */
-function storedKey(): StoredKey | null {
-  const raw = call<string | null>('secureGet', { name: KEY_SLOT });
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as StoredKey;
-  } catch {
-    return null;
-  }
-}
+/** 保存的 Key（最多三把）：安卓由原生层用 Keystore 加密保存，界面只拿到名称与地址。 */
+const saved = new PhoneKeys({
+  get: (name) => call<string | null>('secureGet', { name }),
+  set: (name, value) => void call('secureSet', { name, value }),
+  remove: (name) => void call('secureRemove', { name }),
+});
 
-async function savedKey(stored: StoredKey): Promise<SavedKey> {
-  const t = await parseTicket(stored.ticket);
-  return { id: t.id, name: stored.name, origin: t.origin, addedAt: stored.addedAt };
-}
+/** 每次连接、断开加一：连接前要先读 Key（异步），读完发现又切换过，就不再连这一把 */
+let turn = 0;
 
 function connect(ticket: Ticket) {
+  turn++;
   client?.stop();
   const c = new MobileGateway(ticket);
   client = c;
   c.onState(() => pushState());
   c.onFrame((f) => {
+    // 切换 Key 后，上一把 Key 晚到的消息不再交给界面
+    if (client !== c) return;
     for (const fn of frameListeners) fn(f);
   });
   c.start();
   pushState();
 }
 
+function disconnect(error?: string) {
+  turn++;
+  client?.stop();
+  client = undefined;
+  keyError = error;
+  pushState();
+}
+
 async function connectSaved() {
-  const s = storedKey();
-  if (!s) return;
+  const mine = ++turn;
+  let ticket: Ticket | null;
   try {
-    connect(await parseTicket(s.ticket));
+    ticket = await saved.ticket();
+  } catch (error) {
+    if (mine === turn) disconnect((error as Error).message);
+    return;
+  }
+  if (mine !== turn || !ticket) return;
+  try {
+    connect(ticket);
     keyError = undefined;
   } catch (error) {
-    client?.stop();
-    client = undefined;
-    keyError = (error as Error).message;
-    pushState();
+    disconnect((error as Error).message);
   }
 }
 
@@ -178,11 +180,11 @@ async function readFile(f: File, maxBytes = 10 * MB): Promise<Uint8Array> {
 }
 
 /** 压缩并上传一张照片，带上本地预览。 */
-async function uploadPhoto(file: File, name: string): Promise<Attachment & { preview?: string }> {
+async function uploadPhoto(to: MobileGateway, file: File, name: string): Promise<Attachment & { preview?: string }> {
   // 原图最多 40 MB（压缩后通常不到 1 MB）
   if (file.size > 40 * MB) throw new Error(`${name} 超过 40 MB，无法上传`);
   const photo = await compressPhoto(file);
-  const uploaded = await uploadBytes(name, photo.type, photo.data);
+  const uploaded = await uploadBytes(to, name, photo.type, photo.data);
   return { ...uploaded, preview: URL.createObjectURL(new Blob([photo.data as unknown as ArrayBuffer], { type: photo.type })) };
 }
 
@@ -207,9 +209,11 @@ async function compressPhoto(file: File): Promise<{ data: Uint8Array; type: stri
   return { data: await readFile(file), type: file.type || 'image/jpeg' };
 }
 
-const uploadBytes = (name: string, type: string, data: Uint8Array) => {
+/** to：开始选文件时连着的那把 Key。一次传多个文件时中途切换了 Key，剩下的不会传到另一把 Key 名下。 */
+const uploadBytes = (to: MobileGateway, name: string, type: string, data: Uint8Array) => {
   if (data.length > 10 * MB) throw new Error(`${name} 超过 10 MB，无法上传`);
-  return requireClient().upload<Attachment>(`/v1/assets?name=${enc(name.slice(0, 200))}&type=${enc(type.slice(0, 100))}`, data);
+  if (to !== client && to.ticket.id !== client?.ticket.id) throw new Error('连接已断开或切换了 Key，上传取消');
+  return to.upload<Attachment>(`/v1/assets?name=${enc(name.slice(0, 200))}&type=${enc(type.slice(0, 100))}`, data);
 };
 
 const http = <T>(method: string, path: string, body?: unknown, timeoutMs?: number) => requireClient().http<T>(method, path, body, timeoutMs);
@@ -224,39 +228,37 @@ export const api: ClientApi = {
       }
     : undefined,
   keys: {
-    current: async () => {
-      const s = storedKey();
-      return s ? savedKey(s).catch(() => null) : null;
-    },
+    current: () => saved.current(),
+    list: () => saved.list(),
     set: async (raw, name) => {
       const ticket = await parseTicket(raw);
-      // 先用新 Key 实际连一次，成功后才替换旧 Key
+      await saved.checkRoom(ticket.id);
+      // 先用新 Key 实际连一次，成功后才保存并切换过去
       const probe = new MobileGateway(ticket);
       try {
         await probe.http('GET', '/v1/me');
       } catch (error) {
         throw new Error('无法用这把 Key 连接网关：' + (error as Error).message);
       }
-      const stored: StoredKey = { ticket: raw.trim(), name: (name?.trim() || ticket.name || new URL(ticket.origin).hostname).slice(0, 40), addedAt: Date.now() };
-      call('secureSet', { name: KEY_SLOT, value: JSON.stringify(stored) });
-      connect(ticket);
-      return savedKey(stored);
+      const key = await saved.set(raw, name);
+      await connectSaved();
+      return key;
     },
-    remove: async () => {
-      client?.stop();
-      client = undefined;
-      call('secureRemove', { name: KEY_SLOT });
-      pushState();
+    // 切换 Key：断开当前的，连上另一把（同一时间只连一把）
+    use: async (id) => {
+      if ((await saved.use(id)) || !client) await connectSaved();
+    },
+    remove: async (id) => {
+      if (!(await saved.remove(id))) return;
+      // 删的是当前 Key：断开，改连剩下的另一把（没有了就保持未连接）
+      disconnect();
+      await connectSaved();
     },
   },
   conn: {
     connect: () => connectSaved(),
     installHostControl: () => Promise.reject(new Error('手机不需要本机远程控制')),
-    disconnect: async () => {
-      client?.stop();
-      client = undefined;
-      pushState();
-    },
+    disconnect: async () => disconnect(),
     state: async () => (client ? client.state() : idle()),
     onState: (listener) => {
       stateListeners.add(listener);
@@ -274,12 +276,13 @@ export const api: ClientApi = {
     quota: (refresh) => http<QuotaView>('GET', `/v1/quota${refresh ? '?refresh=1' : ''}`, undefined, 60_000),
     refreshQuota: () => http<QuotaView>('POST', '/v1/quota/refresh', undefined, 90_000),
     pickAndUpload: async (onUpload) => {
+      const to = requireClient();
       const files = (await pickFiles()).slice(0, 10);
       if (!files.length) return [];
       onUpload?.(files.length);
-      return uploadEach(files, async (f) => uploadBytes(f.name || '附件', f.type || 'application/octet-stream', await readFile(f)));
+      return uploadEach(files, async (f) => uploadBytes(to, f.name || '附件', f.type || 'application/octet-stream', await readFile(f)));
     },
-    uploadBytes: async (name, type, data) => uploadBytes(String(name), String(type), data),
+    uploadBytes: async (name, type, data) => uploadBytes(requireClient(), String(name), String(type), data),
     // 聊天记录里图片的缩略图：图片已清理（或网关太旧）时为 null，界面改显示文件图标
     assetImage: (path) =>
       http<{ dataUrl?: unknown }>('GET', `/v1/assets/image?path=${enc(path)}`, undefined, 60_000).then(
@@ -287,18 +290,20 @@ export const api: ClientApi = {
         (e) => (e instanceof GatewayHttpError && e.status === 404 ? null : Promise.reject(e)),
       ),
     capturePhoto: async (onUpload) => {
+      const to = requireClient();
       const [file] = await pickFiles('camera');
       if (!file) return [];
       onUpload?.(1);
-      return uploadEach([file], (f) => uploadPhoto(f, `照片-${stamp()}.jpg`));
+      return uploadEach([file], (f) => uploadPhoto(to, f, `照片-${stamp()}.jpg`));
     },
     pickImages: async (onUpload) => {
+      const to = requireClient();
       const files = (await pickFiles('images')).slice(0, 9);
       if (!files.length) return [];
       onUpload?.(files.length);
       return uploadEach(files, async (f) =>
         // GIF 压缩会丢掉动画：原样上传；其他图片缩小后以 JPEG 上传
-        f.type === 'image/gif' ? uploadBytes(f.name || '图片.gif', f.type, await readFile(f)) : uploadPhoto(f, (f.name || `图片-${stamp()}`).replace(/\.[^.]*$/, '') + '.jpg'),
+        f.type === 'image/gif' ? uploadBytes(to, f.name || '图片.gif', f.type, await readFile(f)) : uploadPhoto(to, f, (f.name || `图片-${stamp()}`).replace(/\.[^.]*$/, '') + '.jpg'),
       );
     },
     pickFolder: async () => null,

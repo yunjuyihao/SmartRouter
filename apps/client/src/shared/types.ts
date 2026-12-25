@@ -242,12 +242,12 @@ export interface ClientApi {
   keys: {
     /** 当前（正在用的）Key */
     current(): Promise<SavedKey | null>;
-    /** 电脑客户端：保存的全部 Key（最多三把）与当前是哪把。手机只保存一把，没有这项 */
-    list?(): Promise<{ keys: SavedKey[]; current: string | null }>;
-    /** 保存一把 Key 并设为当前（手机：替换唯一的那把） */
+    /** 保存的全部 Key（最多三把）与当前是哪把 */
+    list(): Promise<{ keys: SavedKey[]; current: string | null }>;
+    /** 保存一把 Key 并设为当前；已满三把时拒绝 */
     set(ticket: string, name?: string): Promise<SavedKey>;
-    /** 电脑客户端：切换到另一把已保存的 Key（断开当前的，连上它） */
-    use?(id: string): Promise<void>;
+    /** 切换到另一把已保存的 Key（断开当前的，连上它） */
+    use(id: string): Promise<void>;
     /** 删除一把 Key，不传 ID 时删当前的 */
     remove(id?: string): Promise<void>;
   };

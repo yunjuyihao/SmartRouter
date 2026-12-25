@@ -372,14 +372,12 @@ body {
 .key-item.current { border-color: #6a9f5b; }
 .key-item .key-info { display: flex; flex-direction: column; min-width: 0; }
 .key-item .key-meta { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.search-status { display: block; padding: 0 16px 6px; font-size: 11px; color: var(--sb-text-3); }
 .provider-icon { flex: none; font-size: 12px; }
 .provider-icon.claude { color: #d97757; }
 .provider-icon.codex { color: var(--text-2); }
 .provider-icon.agy { color: #4a8af4; }
 .session-row .provider-icon { margin-right: 6px; }
 .session-row .provider-icon.codex { color: var(--sb-text-2); }
-.row-snippet { display: block; font-size: 11px; color: var(--sb-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 上下文小圆环（移植自 smarttree） */
 .usage-ring { display: inline-flex; align-items: center; justify-content: center; line-height: 0; cursor: default; border-radius: 50%; outline: none; padding: 2px; flex-shrink: 0; }

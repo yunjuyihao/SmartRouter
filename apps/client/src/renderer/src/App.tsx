@@ -1,6 +1,6 @@
 import { MenuUnfoldOutlined } from '@ant-design/icons';
 import { App as AntApp, Button } from 'antd';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppSettings, ConnState, Project } from '@shared/types';
 import { ChatView } from './components/ChatView';
 import { KeyManager } from './components/KeyManager';
@@ -20,6 +20,8 @@ const cf = window.claudefans;
 
 export function App() {
   const { message } = AntApp.useApp();
+  /** 最近连的是哪把 Key：请求回来时 Key 已经换了，就不能再用它的结果 */
+  const keyNow = useRef<string | null>(null);
   const [conn, setConn] = useState<ConnState>({ status: 'disconnected', keyId: null, attempts: 0, outbox: 0 });
   const [projects, setProjects] = useState<Project[]>([]);
   const [active, setActive] = useState<{ projectId: string; sessionId: string } | null>(null);
@@ -59,15 +61,21 @@ export function App() {
   );
 
   useEffect(() => {
-    void cf.conn.state().then(setConn);
-    return cf.conn.onState(setConn);
+    const update = (s: ConnState) => {
+      if (s.keyId) keyNow.current = s.keyId;
+      setConn(s);
+    };
+    void cf.conn.state().then(update);
+    return cf.conn.onState(update);
   }, []);
 
   const refresh = useCallback(async () => {
+    const key = keyNow.current;
     try {
-      setProjects(await cf.api.projects());
+      const list = await cf.api.projects();
+      if (keyNow.current === key) setProjects(list);
     } catch (e) {
-      message.error(cleanError(e));
+      if (keyNow.current === key) message.error(cleanError(e));
     }
   }, [message]);
 
@@ -81,6 +89,12 @@ export function App() {
     }
     setShownKey(conn.keyId);
   }, [conn.keyId, shownKey]);
+  // 侧栏和用量等窗口按 Key 重建（key=…），上一把 Key 的额度、用量、AI 列表不会留到下一把；
+  // 上一把 Key 还没建完的对话，切换后也不再打开
+  const keyed = shownKey ?? '';
+  const openHere = (target: { projectId: string; sessionId: string } | null) => {
+    if (keyNow.current === shownKey) open(target);
+  };
 
   // 连上（含重连）后刷新项目列表
   useEffect(() => {
@@ -126,10 +140,11 @@ export function App() {
       {mobile && !sidebarCollapsed && <div className="sidebar-backdrop" onClick={() => setSidebarCollapsed(true)} />}
       {!mobile && sidebarCollapsed && <Button className="sidebar-expand" type="text" aria-label="展开侧栏" title="展开侧栏" icon={<MenuUnfoldOutlined />} onClick={() => setSidebarCollapsed(false)} />}
       {!sidebarCollapsed && <Sidebar
+        key={keyed}
         conn={conn}
         projects={projects}
         active={active}
-        onOpen={open}
+        onOpen={openHere}
         onRefresh={() => void refresh()}
         onManageKeys={() => setKeysOpen(true)}
         onUsage={() => setUsageOpen(true)}
@@ -148,8 +163,8 @@ export function App() {
         )}
       </div>
       <KeyManager open={keysOpen} conn={conn} onClose={() => setKeysOpen(false)} />
-      <UsagePanel open={usageOpen} onClose={() => setUsageOpen(false)} />
-      <ScheduledOverview open={scheduledOpen} projects={projects} onClose={() => setScheduledOpen(false)} onOpenSession={open} />
+      <UsagePanel key={`usage-${keyed}`} open={usageOpen} onClose={() => setUsageOpen(false)} />
+      <ScheduledOverview key={`scheduled-${keyed}`} open={scheduledOpen} projects={projects} onClose={() => setScheduledOpen(false)} onOpenSession={openHere} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} onSaved={(s) => setShortcuts(s.shortcuts)} />
     </div>
     </div>

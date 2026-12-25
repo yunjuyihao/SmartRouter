@@ -3,7 +3,7 @@ import { Alert, App as AntApp, Button, Dropdown, Input, Modal, Segmented, Select
 import { IconTip } from './IconTip';
 import { useKeyList, useSwitchKey } from './KeyManager';
 import { useEffect, useRef, useState } from 'react';
-import type { ConnState, Me, Project, Provider, ProviderOption, QuotaView, RunningSession, SearchResult, SessionSummary, UsageTotals } from '@shared/types';
+import type { ConnState, Me, Project, Provider, ProviderOption, QuotaView, RunningSession, SessionSummary, UsageTotals } from '@shared/types';
 import { tokens, yuan } from './UsagePanel';
 import { useTheme } from '../theme';
 import { cleanError, resetText, untilText } from '../util';
@@ -113,62 +113,22 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
   // 项目列表刷新后，已加载的较早对话随之清空重新计算
   useEffect(() => setOlder({}), [projects]);
 
-  // 电脑客户端：名称搜索旁边是 Key 快速切换（手机只有一把 Key，仍是内容搜索）
+  // 名称搜索旁边是 Key 快速切换
   const keyList = useKeyList(conn);
   const switchKey = useSwitchKey(conn);
-  // 搜索（照搬 smarttree）：名称在本地过滤；内容交给服务器上 CloudCLI 的全文搜索，停止输入 250ms 后查询
+  // 按名称搜索，在本地过滤
   const [search, setSearch] = useState('');
-  const [contentSearch, setContentSearch] = useState('');
-  const [contentMatches, setContentMatches] = useState<SearchResult[] | null>(null);
-  const [searchError, setSearchError] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    setContentMatches(null);
-    setSearchError(false);
-    const q = contentSearch.trim();
-    if (!q) return;
-    if (q.length < 2) {
-      setContentMatches([]);
-      return;
-    }
-    const timer = setTimeout(() => {
-      cf.api.search(q).then(
-        (r) => !cancelled && setContentMatches(r),
-        () => {
-          if (!cancelled) {
-            setSearchError(true);
-            setContentMatches([]);
-          }
-        },
-      );
-    }, 250);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [contentSearch, projects]);
   const nameQ = search.trim().toLocaleLowerCase();
-  const contentOn = contentSearch.trim().length > 0;
   /** 每个项目要显示的对话；null 表示整个项目被过滤掉 */
-  const visible = (p: Project): Array<SessionSummary & { snippet?: string }> | null => {
-    let list: Array<SessionSummary & { snippet?: string }> = [...(p.sessions ?? []), ...(older[p.projectId]?.sessions ?? [])];
-    if (contentOn) {
-      const hits = contentMatches?.find((r) => r.projectId === p.projectId)?.sessions ?? [];
-      const byId = new Map(hits.map((h) => [h.sessionId, h.snippet]));
-      const known = new Set(list.map((x) => x.id));
-      list = list.filter((x) => byId.has(x.id)).map((x) => ({ ...x, snippet: byId.get(x.id) }));
-      // 命中但还没加载进列表的较早对话也显示出来
-      for (const h of hits) if (!known.has(h.sessionId)) list.push({ id: h.sessionId, summary: '较早的对话', snippet: h.snippet } as SessionSummary & { snippet?: string });
-      if (!list.length) return null;
-    }
+  const visible = (p: Project): SessionSummary[] | null => {
+    let list = [...(p.sessions ?? []), ...(older[p.projectId]?.sessions ?? [])];
     if (nameQ && !p.displayName.toLocaleLowerCase().includes(nameQ)) {
       list = list.filter((x) => sessionTitle(x).toLocaleLowerCase().includes(nameQ));
       if (!list.length) return null;
     }
     return list;
   };
-  const filtering = Boolean(nameQ) || contentOn;
-  const contentCount = contentMatches?.reduce((n, r) => n + r.sessions.length, 0) ?? 0;
+  const filtering = Boolean(nameQ);
   const [creating, setCreating] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [projectFolder, setProjectFolder] = useState('');
@@ -316,32 +276,23 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
       </div>
       <div className="sidebar-searches">
         <Input className="project-search" placeholder="搜索名称" aria-label="搜索对话名称" allowClear value={search} onChange={(e) => setSearch(e.target.value)} />
-        {cf.keys.list ? (
-          <div className="key-switch">
-            <Select
-              variant="borderless"
-              size="small"
-              aria-label="切换 Key"
-              placeholder="切换 Key"
-              value={keyList.current ?? undefined}
-              options={keyList.keys.map((k) => ({ value: k.id, label: k.name }))}
-              notFoundContent="点左下角的“Key”添加"
-              popupMatchSelectWidth={false}
-              onChange={(id: string) => {
-                const k = keyList.keys.find((x) => x.id === id);
-                if (k && id !== keyList.current) void switchKey(k);
-              }}
-            />
-          </div>
-        ) : (
-          <Input className="project-search" placeholder="搜索内容" aria-label="搜索对话内容" allowClear value={contentSearch} disabled={!online} onChange={(e) => setContentSearch(e.target.value)} />
-        )}
+        <div className="key-switch">
+          <Select
+            variant="borderless"
+            size="small"
+            aria-label="切换 Key"
+            placeholder="切换 Key"
+            value={keyList.current ?? undefined}
+            options={keyList.keys.map((k) => ({ value: k.id, label: k.name }))}
+            notFoundContent="点左下角的“Key”添加"
+            popupMatchSelectWidth={false}
+            onChange={(id: string) => {
+              const k = keyList.keys.find((x) => x.id === id);
+              if (k && id !== keyList.current) void switchKey(k);
+            }}
+          />
+        </div>
       </div>
-      {contentOn && (
-        <span role="status" className="search-status">
-          {contentSearch.trim().length < 2 ? '至少输入 2 个字' : searchError ? '内容搜索失败，请重试' : contentMatches === null ? '正在搜索…' : `内容匹配 ${contentCount} 个对话`}
-        </span>
-      )}
       <div className="sidebar-body">
         {projects.length > 0 && <div className="section-label">项目</div>}
         {projects.length === 0 && online && <div className="more-hint" style={{ paddingLeft: 8 }}>还没有项目。点“新建项目”，选择你电脑上的一个文件夹开始。</div>}
@@ -371,10 +322,7 @@ export function Sidebar({ conn, projects, active, onOpen, onRefresh, onManageKey
                   {list.map((s) => (
                     <div key={s.id} className={`row session-row${active?.sessionId === s.id ? ' active' : ''}`} onClick={() => onOpen({ projectId: p.projectId, sessionId: s.id })}>
                       <ProviderIcon provider={providerOf(s.provider)} />
-                      <span className="row-text" title={s.snippet ?? sessionTitle(s)}>
-                        {sessionTitle(s)}
-                        {s.snippet && <span className="row-snippet">{s.snippet}</span>}
-                      </span>
+                      <span className="row-text" title={sessionTitle(s)}>{sessionTitle(s)}</span>
                       {working.has(s.id) ? (
                         <LoadingOutlined className="session-working" aria-label="正在工作" />
                       ) : queuedIds.has(s.id) ? (
