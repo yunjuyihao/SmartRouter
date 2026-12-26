@@ -88,6 +88,15 @@ export class Admission {
     return { active: this.active.size, queued: this.queue.length, memoryWaiting: this.queue.filter((j) => this.infoOf(j).reason === 'memory').length, limits: this.limits(), byProvider, perKey };
   }
 
+  /** 每把 Key 按对话类型分的运行、排队数 */
+  perKeyByProvider(): Record<string, Record<Pool, { active: number; queued: number }>> {
+    const out: Record<string, Record<Pool, { active: number; queued: number }>> = {};
+    const of = (keyId: string) => (out[keyId] ??= { claude: { active: 0, queued: 0 }, codex: { active: 0, queued: 0 }, agy: { active: 0, queued: 0 } });
+    for (const a of this.active.values()) of(a.keyId)[a.provider].active++;
+    for (const j of this.queue) of(j.keyId)[poolOf(j.provider)].queued++;
+    return out;
+  }
+
   isActive(sessionId: string): boolean {
     return this.active.has(sessionId);
   }

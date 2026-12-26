@@ -112,6 +112,8 @@ export interface KeyRuntime {
   queued: number;
   /** 这一轮已结束、只剩后台任务的会话 */
   background: number;
+  /** 按对话类型分开的数量（网关 0.48.0 起） */
+  byProvider?: Record<KeyProvider, { active: number; queued: number; background: number }>;
 }
 
 export interface GatewayStatusView {

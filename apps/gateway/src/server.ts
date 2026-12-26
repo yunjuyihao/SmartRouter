@@ -5,9 +5,10 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer as createNetServer, type Server as NetServer } from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, resolve as resolvePath } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
-import { Admission, poolOf, type MemoryUse } from './admission.js';
+import { Admission, poolOf, type MemoryUse, type Pool } from './admission.js';
+import { BIG_TRANSCRIPT_BYTES, BigHistory, sizeOf, type HistoryPage } from './bighistory.js';
 import { systemMemory } from './memory.js';
 import { CpuTamer } from './cputame.js';
 import { ChatHub, FORBIDDEN_OPTIONS } from './chat.js';
@@ -17,7 +18,7 @@ import { StopGuard } from './stopguard.js';
 import { CloudCli, UpstreamError } from './cloudcli.js';
 import { HostSsh } from './hostssh.js';
 import { Tunnels } from './tunnel.js';
-import { CodexUsageIndex, UsageIndex, summarize, type UsageRecord } from './usage.js';
+import { CodexUsageIndex, encodeProjectDir, UsageIndex, summarize, type UsageRecord } from './usage.js';
 import { QuotaProbe, readCodexQuota, type QuotaView } from './quota.js';
 import { codexLauncher } from './codex-rpc.js';
 import { Ownership, NotFound, type CloudProject } from './ownership.js';
@@ -56,6 +57,8 @@ export interface GatewayConfig {
   sshDir?: string;
   /** Claude Code 对话记录目录，默认 ~/.claude/projects（用于用量统计） */
   claudeProjectsDir?: string;
+  /** 仅测试：Claude 对话记录到多大就由网关自己读（默认 128 MB） */
+  bigTranscriptBytes?: number;
   /** 仅测试：替代读取整机内存占用 */
   memory?: () => MemoryUse | undefined;
   /** 客户端全部掉线多久后停止该 Key 的任务（毫秒），默认 45 秒 */
@@ -81,6 +84,9 @@ export interface GatewayConfig {
   /** Antigravity（agy）：可执行文件位置等，默认自动查找 ~/.local/bin/agy；测试时注入假的 agy */
   agy?: Partial<Pick<AgyOptions, 'bin' | 'launcher' | 'cli' | 'cancelGraceMs' | 'idleMs' | 'tokenPath'>>;
 }
+
+type RuntimeCount = { active: number; queued: number; background: number };
+type KeyRuntime = RuntimeCount & { byProvider: Record<Pool, RuntimeCount> };
 
 type SessionItem = { id: string; lastActivity?: string | null };
 /** 合并后的对话列表按最近活动排序（CloudCLI 的列表本身就是这个顺序） */
@@ -271,6 +277,7 @@ export class Gateway {
   private readonly codexThreads = new Map<string, string>();
   readonly uploads: UploadStore;
   private readonly historyImages: HistoryImages;
+  private readonly bigHistory = new BigHistory();
   readonly interjections: Interjections;
   readonly stopGuard: StopGuard;
   private reconcileTimer: NodeJS.Timeout | undefined;
@@ -306,6 +313,32 @@ export class Gateway {
       return { ...p, tokenUsage: { ...p.tokenUsage, used: ctx.used, ...(ctx.total > 0 ? { total: ctx.total } : {}) } };
     } catch {
       return page;
+    }
+  }
+
+  /**
+   * 超大 Claude 对话的一页记录：网关自己从文件末尾读（见 bighistory.ts）。不是超大对话返回 undefined，照常交给 CloudCLI。
+   * 确认是超大对话后读不了就报错，不再转给 CloudCLI：它会把整个文件读进内存，可能崩掉、中断所有人的任务。
+   */
+  private async bigPage(sessionId: string, limit: number, offset: number): Promise<HistoryPage | undefined> {
+    if ((await this.ownership.sessionProvider(sessionId)) !== 'claude') return undefined;
+    const project = await this.ownership.sessionPath(sessionId);
+    if (!project) return undefined;
+    const min = this.config.bigTranscriptBytes ?? BIG_TRANSCRIPT_BYTES;
+    const dir = join(this.config.claudeProjectsDir ?? join(homedir(), '.claude', 'projects'), encodeProjectDir(project));
+    const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith('.jsonl'));
+    const big = (await Promise.all(names.map(async (n) => ((await sizeOf(join(dir, n))) >= min ? n : '')))).filter(Boolean);
+    if (!big.length) return undefined; // 绝大多数项目到这里为止，不多问 CloudCLI
+    // 每次都问：续聊、改消息后对应的记录文件可能换成新的
+    const providerSessionId = (await this.cloud.data<{ sessionId?: string }>('GET', `/api/providers/sessions/${encodeURIComponent(sessionId)}/provider-id`))?.sessionId;
+    if (!providerSessionId || !big.includes(`${providerSessionId}.jsonl`)) return undefined;
+    try {
+      // Opus、Sonnet 的上下文是 100 万，Haiku 是 20 万；到自动压缩的长度就会压缩，以小的为准
+      const contextWindow = (model: string | undefined) => Math.min(/haiku/i.test(model ?? '') ? 200_000 : 1_000_000, this.compactWindow() ?? Infinity);
+      return await this.bigHistory.page(join(dir, `${providerSessionId}.jsonl`), { sessionId, providerSessionId }, limit, offset, contextWindow);
+    } catch (error) {
+      log(`读取超大对话记录失败：${(error as Error).message}`);
+      throw new UpstreamError(503, '这段对话的记录很大，这次没有读出来，请稍后重试', 'HISTORY_UNAVAILABLE');
     }
   }
 
@@ -389,7 +422,7 @@ export class Gateway {
   }
 
   /** 只剩后台任务的会话 → 所属 Key（管理端据此显示每把 Key 的后台任务数） */
-  private backgroundOwners = new Map<string, string>();
+  private backgroundOwners = new Map<string, { keyId: string; provider: Pool }>();
 
   /** 这把 Key 计入用量的记录（Claude、Codex 或 Antigravity）：只算已用额度归零之后的 */
   keyUsage(key: KeyRecord, provider: 'claude' | 'codex' | 'agy' = 'claude'): UsageRecord[] {
@@ -397,11 +430,24 @@ export class Gateway {
     return key.usageResetAt ? records.filter((r) => r.ts >= key.usageResetAt!) : records;
   }
 
-  /** 每把 Key 当前运行中、排队、只剩后台任务的会话数 */
-  perKeyRuntime(): Record<string, { active: number; queued: number; background: number }> {
-    const out: Record<string, { active: number; queued: number; background: number }> = {};
-    for (const [id, v] of Object.entries(this.admission.snapshot().perKey)) out[id] = { ...v, background: 0 };
-    for (const keyId of this.backgroundOwners.values()) (out[keyId] ??= { active: 0, queued: 0, background: 0 }).background++;
+  /** 每把 Key 当前运行中、排队、只剩后台任务的会话数；byProvider（0.48.0 起）按对话类型分开 */
+  perKeyRuntime(): Record<string, KeyRuntime> {
+    const none = () => ({ active: 0, queued: 0, background: 0 });
+    const out: Record<string, KeyRuntime> = {};
+    const of = (keyId: string) => (out[keyId] ??= { ...none(), byProvider: { claude: none(), codex: none(), agy: none() } });
+    for (const [id, pools] of Object.entries(this.admission.perKeyByProvider())) {
+      const r = of(id);
+      for (const pool of Object.keys(pools) as Pool[]) {
+        r.active += pools[pool].active;
+        r.queued += pools[pool].queued;
+        Object.assign(r.byProvider[pool], pools[pool]);
+      }
+    }
+    for (const { keyId, provider } of this.backgroundOwners.values()) {
+      const r = of(keyId);
+      r.background++;
+      r.byProvider[provider].background++;
+    }
     return out;
   }
 
@@ -450,11 +496,12 @@ export class Gateway {
     try {
       const running = await this.cloud.data<{ sessions: Array<{ sessionId: string; provider?: string; background?: boolean }> }>('GET', '/api/providers/sessions/running');
       this.backgroundSessions = new Set(running.sessions.filter((s) => s.background === true).map((s) => s.sessionId));
-      const owners = new Map<string, string>();
-      for (const id of this.backgroundSessions) {
-        const path = await this.ownership.sessionPath(id);
+      const owners = new Map<string, { keyId: string; provider: Pool }>();
+      for (const s of running.sessions) {
+        if (s.background !== true) continue;
+        const path = await this.ownership.sessionPath(s.sessionId);
         const owner = path ? this.state.ownerOfProject(path) : undefined;
-        if (owner) owners.set(id, owner.id);
+        if (owner) owners.set(s.sessionId, { keyId: owner.id, provider: poolOf(s.provider) });
       }
       this.backgroundOwners = owners;
       // 只剩后台任务的会话不占并发名额（Claude 并没有在生成）
@@ -791,10 +838,11 @@ export class Gateway {
           const path = this.historyImages.stash(type, base64, digest);
           return path ? { path } : undefined;
         };
-        const page = capContextWindow(slimHistory(await this.cloud.data('GET', `/api/providers/sessions/${sessionId}/messages?${qs}`), image), this.compactWindow());
+        const loaded = (await this.bigPage(sessionId, limit ? Math.min(500, Number(limit) || 50) : 500, offset)) ?? (await this.cloud.data('GET', `/api/providers/sessions/${sessionId}/messages?${qs}`));
+        const page = capContextWindow(slimHistory(loaded, image), this.compactWindow());
         return json(res, 200, await this.codexContext(sessionId, page));
       }
-      if (method === 'GET' && sub === '/token-usage') return json(res, 200, await this.cloud.data('GET', `/api/providers/sessions/${sessionId}/token-usage`));
+      if (method === 'GET' && sub === '/token-usage') return json(res, 200, (await this.bigPage(sessionId, 1, 0))?.tokenUsage ?? await this.cloud.data('GET', `/api/providers/sessions/${sessionId}/token-usage`));
       if (method === 'GET' && !sub) return json(res, 200, await this.cloud.data('GET', `/api/providers/sessions/${sessionId}`));
       if (method === 'PUT' && !sub) {
         const body = await readBody(req);

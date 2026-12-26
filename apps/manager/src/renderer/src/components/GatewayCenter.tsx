@@ -542,14 +542,16 @@ function IssueDialog({ open, server, onClose, onDone }: { open: boolean; server:
   );
 }
 
-/** 一把 Key 当前的运行情况：运行中 / 排队 / 只剩后台任务；都没有显示"空闲"。 */
+/** 一把 Key 当前的运行情况：运行中 / 排队 / 只剩后台任务；都没有显示"空闲"。鼠标放上去显示各是哪种对话（网关 0.48.0 起）。 */
 function RuntimeTags({ runtime }: { runtime?: KeyRuntime }) {
   if (!runtime || runtime.active + runtime.queued + runtime.background === 0) return <Typography.Text type="secondary">空闲</Typography.Text>;
+  const b = runtime.byProvider;
+  const kinds = (what: 'active' | 'queued' | 'background') => b && PROVIDER_ITEMS.filter((p) => b[p.id]?.[what]).map((p) => `${p.label} ${b[p.id][what]}`).join(' · ');
   return (
     <Space size={4} wrap>
-      {runtime.active > 0 && <Tag color="processing">运行中 {runtime.active}</Tag>}
-      {runtime.queued > 0 && <Tag color="orange">排队 {runtime.queued}</Tag>}
-      {runtime.background > 0 && <Tag color="purple">后台任务 {runtime.background}</Tag>}
+      {runtime.active > 0 && <Tooltip title={kinds('active')}><Tag color="processing">运行中 {runtime.active}</Tag></Tooltip>}
+      {runtime.queued > 0 && <Tooltip title={kinds('queued')}><Tag color="orange">排队 {runtime.queued}</Tag></Tooltip>}
+      {runtime.background > 0 && <Tooltip title={kinds('background')}><Tag color="purple">后台任务 {runtime.background}</Tag></Tooltip>}
     </Space>
   );
 }

@@ -2,7 +2,7 @@
  * 端到端：假 CloudCLI（HTTP + /ws）+ 真网关（自签证书）+ ws 客户端。
  * 验证 Key 鉴权、按 Key 隔离项目/会话、聊天转发过滤、排队与断线后补发。
  */
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createServer, type Server } from 'node:http';
 import { get as httpsGet } from 'node:https';
@@ -13,6 +13,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { Gateway } from '../src/server.js';
 import { digestOf } from '../src/state.js';
+import { encodeProjectDir } from '../src/usage.js';
 import { imageDigest } from '../src/historyimages.js';
 import { agyCli, fakeAgy } from './fakeagy.js';
 
@@ -36,6 +37,9 @@ const stubbornTasks = new Set<string>();
 const busyElsewhere = new Set<string>();
 /** 经 CloudCLI 删除的项目（ID:force） */
 const deletedProjects: string[] = [];
+/** 向 CloudCLI 要过对话记录的会话 */
+const historyAsked: string[] = [];
+const claudeProjectsDir = mkdtempSync(join(tmpdir(), 'cfgw-projects-'));
 /** 每个会话当前这一轮的事件（订阅时补发） */
 const runEvents = new Map<string, Frame[]>();
 /** 新建会话时收到的类型（会话 ID → provider） */
@@ -127,6 +131,7 @@ function fakeCloudCli(): Promise<Server> {
     if (m) {
       const path = sessions.get(m[1]!);
       if (!path) return send(404, { error: 'nope' });
+      if (m[2]) historyAsked.push(m[1]!);
       if (m[2] && url.searchParams.get('limit') === '7') {
         // 大段工具输出：网关只转发界面会显示的前 4000 字左右
         const big = 'x'.repeat(50_000);
@@ -285,6 +290,8 @@ beforeAll(async () => {
     offlineStopMs: 1_500,
     memory: () => ({ usedBytes: memoryUsed * 1024 ** 3, totalBytes: 100 * 1024 ** 3 }),
     claudeSettingsPath: settingsPath,
+    claudeProjectsDir,
+    bigTranscriptBytes: 20_000,
     claudeSessionsDir: mkdtempSync(join(tmpdir(), 'cfgw-sessions-')),
     codexHome,
     codexBin: join(codexHome, 'fake-codex.js'),
@@ -496,7 +503,9 @@ describe('gateway', () => {
   it('tells the manager which key is running, queued, or only has background work', async () => {
     const idA = gateway.state.byDigest(digestOf(secretA))!.id;
     const idB = gateway.state.byDigest(digestOf(secretB))!.id;
-    const perKey = () => (gateway.manage({ op: 'status' }) as { perKey: Record<string, { active: number; queued: number; background: number }> }).perKey;
+    type Count = { active: number; queued: number; background: number };
+    const perKey = () => (gateway.manage({ op: 'status' }) as { perKey: Record<string, Count & { byProvider: Record<string, Count> }> }).perKey;
+    const none = { active: 0, queued: 0, background: 0 };
     const a = await client(secretA);
     await a.next((f) => f.kind === 'cf_hello');
     a.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionA, content: 'hold', clientMessageId: 'rt1' }));
@@ -505,15 +514,15 @@ describe('gateway', () => {
     await b.next((f) => f.kind === 'cf_hello');
     b.ws.send(JSON.stringify({ type: 'chat.send', sessionId: sessionB, content: 'hi', clientMessageId: 'rt2' }));
     await b.next((f) => f.kind === 'cf_queued');
-    expect(perKey()[idA]).toEqual({ active: 1, queued: 0, background: 0 });
-    expect(perKey()[idB]).toEqual({ active: 0, queued: 1, background: 0 });
+    expect(perKey()[idA]).toEqual({ active: 1, queued: 0, background: 0, byProvider: { claude: { ...none, active: 1 }, codex: none, agy: none } });
+    expect(perKey()[idB]).toEqual({ active: 0, queued: 1, background: 0, byProvider: { claude: { ...none, queued: 1 }, codex: none, agy: none } });
     a.ws.send(JSON.stringify({ type: 'chat.abort', sessionId: sessionA }));
     await a.next((f) => f.kind === 'complete' && f.sessionId === sessionA);
     await b.next((f) => f.kind === 'complete' && f.sessionId === sessionB);
     // 这一轮结束、只剩后台任务：算作这把 Key 的后台任务
     backgroundOnly.add(sessionB);
     await gateway.reconcileNow();
-    expect(perKey()[idB]).toEqual({ active: 0, queued: 0, background: 1 });
+    expect(perKey()[idB]).toEqual({ active: 0, queued: 0, background: 1, byProvider: { claude: { ...none, background: 1 }, codex: none, agy: none } });
     expect(perKey()[idA]).toBeUndefined();
     backgroundOnly.delete(sessionB);
     await gateway.reconcileNow();
@@ -1385,6 +1394,47 @@ describe('gateway', () => {
     const again = (await api(secretA, 'GET', `/v1/sessions/${sessionA}/messages?limit=9`)).body as typeof page;
     expect(again.messages[0]!.images[0]!.path).toMatch(/^cf-history\/[0-9a-f]{64}\.png$/);
     expect(again.messages[0]!.images[0]!.name).toBe('图片');
+  });
+
+  it('reads huge Claude conversations itself instead of asking CloudCLI', async () => {
+    const provider = 'prov-' + sessionA;
+    const dir = join(claudeProjectsDir, encodeProjectDir(sessions.get(sessionA)!));
+    const file = join(dir, provider + '.jsonl');
+    mkdirSync(dir, { recursive: true });
+    const line = (i: number, content: unknown, role = 'assistant') => JSON.stringify({ type: role, uuid: 'big' + i, sessionId: provider, timestamp: new Date(1_800_000_000_000 + i * 1000).toISOString(), message: { role, model: 'claude-opus-5-6', content, usage: { input_tokens: 10, output_tokens: 5 } } }) + '\n';
+    type Page = { messages: Array<{ id: string; sessionId: string; content?: string; images?: Array<{ path?: string; data?: string }> }>; hasMore: boolean; tokenUsage: { used: number; total: number } };
+    const read = async (qs: string, secret = secretA) => (await api(secret, 'GET', `/v1/sessions/${sessionA}/messages?${qs}`)) as { status: number; body: Page };
+    const png = Buffer.from('big-png').toString('base64');
+
+    // 小文件：照旧由 CloudCLI 读
+    writeFileSync(file, line(0, '小'));
+    historyAsked.length = 0;
+    expect((await read('limit=3')).body.messages[0]!.content).toBe('hello');
+    expect(historyAsked).toEqual([sessionA]);
+
+    historyAsked.length = 0;
+    writeFileSync(file, Array.from({ length: 300 }, (_, i) => line(i, '回答' + i)).join('') + line(300, [{ type: 'text', text: '看图' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }], 'user') + line(301, '完'));
+    const page = await read('limit=3');
+    expect(page.status).toBe(200);
+    expect(page.body.messages.map((m) => m.id)).toEqual(['big299', 'big300_text_0', 'big301']);
+    expect(page.body.messages[0]!.sessionId).toBe(sessionA);
+    expect(page.body.messages[1]!.images![0]!.path).toMatch(/^cf-history\/[0-9a-f]{64}\.png$/);
+    expect(page.body.messages[1]!.images![0]!.data).toBeUndefined();
+    expect(page.body).toMatchObject({ hasMore: true, tokenUsage: { used: 15 } });
+    expect((await read('limit=3&offset=3')).body.messages.at(-1)!.content).toBe('回答298');
+    // 不带条数：最多 500 条；别的 Key 看不到
+    expect((await read('')).body.messages).toHaveLength(302);
+    expect((await read('limit=3', secretB)).status).toBe(404);
+    expect((await api(secretA, 'GET', `/v1/sessions/${sessionA}/token-usage`)).body).toMatchObject({ used: 15 });
+
+    // 读不了：报错，绝不退回 CloudCLI
+    const broken = gateway as unknown as { bigHistory: { page: unknown } };
+    const original = broken.bigHistory.page;
+    broken.bigHistory.page = () => Promise.reject(new Error('EIO'));
+    expect((await read('limit=3')).status).toBe(503);
+    broken.bigHistory.page = original;
+    expect(historyAsked).toEqual([]);
+    unlinkSync(file);
   });
 
   it('sends Word attachments as the original file only', async () => {
