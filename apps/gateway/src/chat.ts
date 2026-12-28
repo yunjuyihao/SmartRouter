@@ -13,7 +13,7 @@ import { providerDenied, type GatewayState, type KeyRecord } from './state.js';
 type Frame = Record<string, unknown>;
 
 /** 说明文字有改动时加一：已有会话的下一条消息会重新附上一次新说明。 */
-const GUIDANCE_VERSION = 'g5';
+const GUIDANCE_VERSION = 'g6';
 
 const INBOUND = new Set(['chat.send', 'chat.edit-send', 'chat.abort', 'chat.stop-task', 'chat.subscribe', 'chat.permission-response', 'cf.host.register', 'cf.stopAll', 'cf.interject', 'cf.sendNow']);
 /** 客户端不能指定的运行参数：工作目录一律取会话所在项目，防止越权访问其他目录。 */
@@ -716,7 +716,7 @@ class Bridge implements TunnelPeer {
       // 手机在绑定了文件夹的项目里发消息，且这把 Key 的电脑在线：同样让 Claude 去操作电脑（隔空指挥）
       if (host && folder && (!this.mobile || this.hub.hostOnline(this.key.id))) {
         const alias = ctx.hostSsh.alias(this.key.id);
-        signature = [GUIDANCE_VERSION, folder, alias, host.hostname, host.port].join('|');
+        signature = [GUIDANCE_VERSION, folder, alias, host.hostname, host.port, host.platform ?? 'win32'].join('|');
         guidance = hostGuidance(host, folder, ctx.hostSsh.configPath(this.key.id), alias);
       } else {
         // 手机，或电脑还没装好本机远程控制：只提醒不要把文件留在服务器上；项目绑定了电脑文件夹但电脑不在线时说明一句
@@ -804,11 +804,12 @@ class Bridge implements TunnelPeer {
     const username = typeof frame.username === 'string' ? frame.username : '';
     const hostname = typeof frame.hostname === 'string' ? frame.hostname : '';
     const hostKey = typeof frame.hostKey === 'string' ? frame.hostKey.trim().split(/\s+/).slice(0, 2).join(' ') : '';
-    if (!validHostUser(username) || !/^[A-Za-z0-9-]{1,63}$/.test(hostname) || !/^(ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]{20,}$/.test(hostKey)) {
+    const platform = frame.platform === 'linux' ? 'linux' : frame.platform === undefined || frame.platform === 'win32' ? 'win32' : undefined;
+    if (!platform || !validHostUser(username) || !/^[A-Za-z0-9-]{1,63}$/.test(hostname) || !/^(ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]{20,}$/.test(hostKey)) {
       return this.send({ kind: 'protocol_error', code: 'HOST_INVALID', error: '本机远程控制登记信息无效', sessionId: null });
     }
     try {
-      const host = ctx.state.setHost(this.key.id, { username, hostname, hostKey });
+      const host = ctx.state.setHost(this.key.id, { username, hostname, hostKey, platform });
       ctx.hostSsh.write(this.key.id, host);
       ctx.tunnels.ensureListening(this.key.id, host.port);
       this.hostRegistered = true;

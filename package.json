@@ -14,6 +14,7 @@
     "dev:client": "pnpm --filter @claudefans/client dev",
     "build:client": "pnpm --filter @claudefans/client build",
     "dist:client": "pnpm --filter @claudefans/client dist",
+    "dist:client:linux": "pnpm --filter @claudefans/client dist:linux",
     "dist:mobile": "pnpm --filter @claudefans/mobile apk",
     "build:gateway": "pnpm --filter @claudefans/mobile build:webapp && pnpm --filter @claudefans/gateway build"
   },

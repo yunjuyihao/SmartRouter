@@ -10,6 +10,9 @@ const URL_ = 'https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4
 const target = join(dirname(fileURLToPath(import.meta.url)), '..', 'resources', 'openssh', 'OpenSSH-Win64.zip');
 const ok = (path) => existsSync(path) && createHash('sha256').update(readFileSync(path)).digest('hex') === SHA256;
 
+// Linux 使用系统 sshd，不需要 Windows 的 OpenSSH 安装包。
+if (process.platform !== 'win32') process.exit(0);
+
 if (ok(target)) process.exit(0);
 mkdirSync(dirname(target), { recursive: true });
 const local = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Safe Code', 'Payloads', 'openssh', 'OpenSSH-Win64.zip');

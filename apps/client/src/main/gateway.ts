@@ -369,9 +369,9 @@ export class GatewayClient extends EventEmitter {
     this.emit('frame', frame);
   }
 
-  registerHost(host: { port: number; username: string; hostname: string; hostKey: string }) {
+  registerHost(host: { port: number; username: string; hostname: string; hostKey: string; platform?: 'win32' | 'linux' }) {
     this.hostPort = host.port;
-    this.raw({ type: 'cf.host.register', username: host.username, hostname: host.hostname, hostKey: host.hostKey });
+    this.raw({ type: 'cf.host.register', username: host.username, hostname: host.hostname, hostKey: host.hostKey, platform: host.platform ?? 'win32' });
   }
 
   /**

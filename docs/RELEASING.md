@@ -38,6 +38,8 @@ node scripts/release.mjs publish           # 打标签、推送、建 GitHub Rel
 - `SmartRouter-Android-<版本>.apk`（安卓版）
 - `SHA256SUMS.txt`、`发布说明.md`（GitHub Release 的正文：CHANGELOG 这一版的内容 + 下载说明 + 校验值）
 
+Linux 客户端目前不在这个发布脚本里：在 Linux 机器上用 `pnpm dist:client:linux` 单独构建 AppImage，构建要求见 [docs/LINUX.md](LINUX.md)。Windows 安装包和安卓包仍在 Windows 上构建。
+
 需要 Android SDK（`ANDROID_HOME`）和 JDK 17+（`JAVA_HOME`）。安卓版用 `%USERPROFILE%\.smartrouter\android-release.jks` 签名，**一定要用同一个签名**，换签名后已安装的手机只能卸载重装。签名文件和口令只保存在本机，请另外备份，绝不能进仓库。
 
 安装包没有代码签名证书，Windows SmartScreen 会提示"未知发布者"，发布说明里已写明处理办法。

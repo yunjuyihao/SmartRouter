@@ -28,7 +28,7 @@ const withTimeout = <T>(p: Promise<T>, ms: number) => Promise.race([p, new Promi
 
 /** 启动时记一行环境信息；显卡信息要等 ready 之后才能读 */
 export function diagStartup(gpu: boolean): void {
-  diagLog(`启动 客户端 ${app.getVersion()} · Electron ${process.versions.electron} · Windows ${release()} · 显卡加速${gpu ? '开' : '关'}`);
+  diagLog(`启动 客户端 ${app.getVersion()} · Electron ${process.versions.electron} · ${process.platform} ${release()} · 显卡加速${gpu ? '开' : '关'}`);
   void app.whenReady().then(async () => {
     try {
       const d = screen.getPrimaryDisplay();

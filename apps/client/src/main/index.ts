@@ -1,12 +1,14 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
-import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, powerMonitor, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, powerMonitor, safeStorage, shell } from 'electron';
 import type { Attachment, ConnState, Interjection, RunningReply, ScheduledMessage, SearchResult, HistoryPage, HostControlState, Me, ModelOption, PermissionAnswer, Project, Provider, ProviderOption, QuotaView, SendOptions, SessionSummary, UsageSummary } from '../shared/types';
 import { runningList } from '../shared/types';
 import { diagLog, diagPath, diagStartup, watchWindow } from './diag';
 import { GatewayClient, GatewayHttpError } from './gateway';
-import { HostBridge } from './hostbridge';
+import { HostBridge, type HostBridgeLike } from './hostbridge';
 import { KeyStore, MAX_KEYS } from './keys';
+import { approvedFolders, LinuxFolders } from './linux-folders';
+import { LinuxHostBridge, normalizeLinuxFolder } from './linuxbridge';
 import { keepLegacyDataDir, migrateUserData } from './migrate';
 import { Settings } from './settings';
 import { parseTicket, type Ticket } from './ticket';
@@ -14,10 +16,15 @@ import { parseTicket, type Ticket } from './ticket';
 let window: BrowserWindow | undefined;
 let keys: KeyStore;
 let client: GatewayClient | undefined;
-let bridge: HostBridge;
+let bridge: HostBridgeLike;
 let host: HostControlState = { state: 'offline' };
 let installing = false;
+let hostHello: { publicKey?: string; alias?: string } | undefined;
+let hostQueue = Promise.resolve();
+let hostMessage: string | undefined;
+let mountedFolderKey: string | undefined;
 let settings: Settings;
+let folderStore: LinuxFolders;
 /** 这次启动是否开着显卡加速（改设置后要重启才生效） */
 let gpu = true;
 let tray: Tray | undefined;
@@ -39,6 +46,7 @@ function requireClient(): GatewayClient {
 
 const enc = encodeURIComponent;
 const iconPath = () => join(__dirname, '../../resources/icon.png');
+const isLinux = process.platform === 'linux';
 
 function showWindow() {
   if (!window) return;
@@ -100,8 +108,9 @@ function relaunch(hardwareAcceleration?: boolean) {
   if (hardwareAcceleration !== undefined) settings.set({ hardwareAcceleration });
   diagLog(hardwareAcceleration === undefined ? '重启客户端' : `显卡加速改为${hardwareAcceleration ? '开' : '关'}，重启客户端`);
   quitting = true;
-  void stopTasks('重启').finally(() => {
+  void stopTasks('重启').finally(async () => {
     client?.stop();
+    await bridge?.close?.();
     app.relaunch();
     app.exit(0);
   });
@@ -174,27 +183,103 @@ function setHost(next: HostControlState) {
 }
 
 /**
- * 本机远程控制（始终开启）：网关每次握手后，确认本机 sshd 就绪、写入网关公钥、登记到网关。
- * 未安装时由界面提示用户点一次"安装"（会弹出管理员确认）。
+ * Linux 的本机授权以 linux-folders.json 为准；网关的 localFolder 只用来保持说明一致。
+ * 只有两边都指向同一个路径时才挂载，服务器不能单方面把某个项目改成另一个本机路径。
  */
-async function prepareHost(c: GatewayClient, info: unknown) {
-  const h = info as { publicKey?: string; alias?: string } | undefined;
-  if (!h?.publicKey) return setHost({ state: 'failed', message: '网关不支持本机远程控制，请在管理端更新网关' });
-  if (installing) return;
-  setHost({ state: 'preparing', alias: h.alias });
-  const status = await bridge.status();
-  if (status.state !== 'ready') return setHost({ state: 'needs-install', message: status.message, alias: h.alias });
+function approvedLocalFolder(project: Project, keyId: string): string | null {
+  return folderStore.approved(keyId, project.path, project.localFolder) ?? null;
+}
+
+const folderKey = (folders: string[]): string => [...new Set(folders)].sort().join('\0');
+
+/** Linux 客户端只挂载本机批准、且服务器当前仍指向同一路径的项目文件夹。 */
+async function localFolders(c: GatewayClient): Promise<string[]> {
+  if (!isLinux) return [];
+  const { projects } = await c.http<{ projects: Project[] }>('GET', '/v1/projects');
+  const keyId = c.ticket.id;
+  return approvedFolders(projects, keyId, folderStore);
+}
+
+/**
+ * Linux 的目录绑定、文件选择器都会走到这里。路径必须真实存在，不能是系统目录或整个主目录；
+ * 解析后的路径再保存到网关，本机沙箱和服务端说明使用同一份。
+ */
+async function localFolder(folder: string): Promise<string> {
+  return isLinux ? normalizeLinuxFolder(folder) : folder;
+}
+
+async function prepareHostNow(c: GatewayClient, info: { publicKey?: string; alias?: string }): Promise<void> {
+  if (!info.publicKey || installing) return;
+  setHost({ state: 'preparing', alias: info.alias });
+  let status: Awaited<ReturnType<HostBridgeLike['status']>>;
+  let mountFolders: string[] = [];
   try {
-    bridge.authorize(h.publicKey);
+    mountFolders = await localFolders(c);
+    if (client !== c) return;
+    status = await bridge.status(mountFolders);
   } catch (error) {
-    return setHost({ state: 'failed', message: '写入网关公钥失败：' + (error as Error).message, alias: h.alias });
+    const message = '读取本机文件夹失败：' + (error as Error).message;
+    hostMessage = message;
+    setHost({ state: 'failed', message, alias: info.alias });
+    return;
   }
+  if (status.state !== 'ready') {
+    mountedFolderKey = undefined;
+    hostMessage = status.message;
+    setHost({ state: status.state === 'failed' ? 'failed' : 'needs-install', message: status.message, alias: info.alias });
+    return;
+  }
+  try {
+    bridge.authorize(info.publicKey);
+  } catch (error) {
+    mountedFolderKey = undefined;
+    const message = '写入网关公钥失败：' + (error as Error).message;
+    hostMessage = message;
+    setHost({ state: 'failed', message, alias: info.alias });
+    return;
+  }
+  hostMessage = status.message;
   if (client !== c) return;
+  mountedFolderKey = folderKey(mountFolders);
   c.registerHost(status);
+}
+
+/**
+ * 本机远程控制（始终开启）：网关每次握手后，确认本机 sshd 就绪、写入网关公钥、登记到网关。
+ * Windows 未安装时由界面提示用户点一次“安装”；Linux 使用临时 sshd + bubblewrap，不修改系统 SSH 配置。
+ */
+function prepareHost(c: GatewayClient, info: unknown): Promise<void> {
+  const h = (info ?? {}) as { publicKey?: string; alias?: string };
+  hostHello = h;
+  if (!h.publicKey) {
+    setHost({ state: 'failed', message: '网关不支持本机远程控制，请在管理端更新网关' });
+    return Promise.resolve();
+  }
+  const run = hostQueue.then(() => prepareHostNow(c, h));
+  hostQueue = run.catch(() => undefined);
+  return run;
+}
+
+function refreshHost(): Promise<void> {
+  if (!client || !hostHello) return Promise.resolve();
+  return prepareHost(client, hostHello);
+}
+
+/** 绑定/删除 Linux 项目文件夹后，让本机沙箱只保留当前仍在使用的目录。 */
+async function refreshHostAfterFolderChange(): Promise<void> {
+  if (!isLinux || !client) return;
+  try {
+    await refreshHost();
+  } catch (error) {
+    diagLog('刷新本机远程控制失败：' + (error as Error).message);
+  }
 }
 
 function connect() {
   client?.stop();
+  hostHello = undefined;
+  hostMessage = undefined;
+  mountedFolderKey = undefined;
   let ticket: Ticket;
   try {
     ticket = keys.ticket();
@@ -213,15 +298,22 @@ function connect() {
     notifyDone(frame);
   });
   c.on('host-hello', (info) => void prepareHost(c, info));
-  c.on('host-ready', (frame: { alias?: string }) => setHost({ state: 'ready', alias: frame.alias }));
+  c.on('host-ready', (frame: { alias?: string }) => setHost({ state: 'ready', alias: frame.alias, message: hostMessage }));
   c.start();
   setHost({ state: 'offline' });
 }
 
 async function start() {
+  // NixOS 等没有桌面密钥环的 Linux 上 safeStorage 默认不可用；用 Electron 的 basic_text 存储，
+  // 文件权限 0600。它不是真正的系统级加密，界面上不要把它当成 DPAPI/Keychain。
+  if (isLinux && (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend() === 'basic_text')) {
+    if (!safeStorage.isEncryptionAvailable()) safeStorage.setUsePlainTextEncryption(true);
+    diagLog('Linux 上没有可用的系统密钥环，Key 仅由文件权限保护');
+  }
   keys = new KeyStore(app.getPath('userData'));
+  folderStore = new LinuxFolders(app.getPath('userData'));
   app.setAppUserModelId('io.github.claudefans.client');
-  bridge = new HostBridge(opensshPayload(), join(app.getPath('userData'), 'hostbridge'));
+  bridge = isLinux ? new LinuxHostBridge() : new HostBridge(opensshPayload(), join(app.getPath('userData'), 'hostbridge'));
   const handle = <A extends unknown[], R>(channel: string, fn: (...args: A) => R) => ipcMain.handle(channel, (_e, ...args) => fn(...(args as A)));
 
   handle('keys:current', () => keys.current());
@@ -286,11 +378,37 @@ async function start() {
   });
 
   handle('api:me', () => requireClient().http<Me>('GET', '/v1/me'));
-  handle('api:projects', async () => (await requireClient().http<{ projects: Project[] }>('GET', '/v1/projects')).projects);
-  handle('api:createProject', async (name: string, folder: string) => (await requireClient().http<{ project: Project }>('POST', '/v1/projects', { name, folder })).project);
-  handle('api:setFolder', async (projectId: string, folder: string) => (await requireClient().http<{ project: Project }>('PUT', `/v1/projects/${enc(projectId)}/folder`, { folder })).project);
+  handle('api:projects', async () => {
+    const { projects } = await requireClient().http<{ projects: Project[] }>('GET', '/v1/projects');
+    if (!isLinux) return projects;
+    const keyId = requireClient().ticket.id;
+    const approved = approvedFolders(projects, keyId, folderStore);
+    // 别的设备或服务器删项目、改文件夹时，列表刷新会走到这里；本机沙箱也要及时撤销不再批准/不再匹配的目录。
+    if (mountedFolderKey !== undefined && folderKey(approved) !== mountedFolderKey) void refreshHostAfterFolderChange();
+    return projects.map((project) => ({ ...project, localFolder: approvedLocalFolder(project, keyId) }));
+  });
+  handle('api:createProject', async (name: string, folder: string) => {
+    const keyId = requireClient().ticket.id;
+    const chosen = await localFolder(folder);
+    const project = (await requireClient().http<{ project: Project }>('POST', '/v1/projects', { name, folder: chosen })).project;
+    if (isLinux) folderStore.set(keyId, project.path, chosen);
+    await refreshHostAfterFolderChange();
+    return isLinux ? { ...project, localFolder: chosen } : project;
+  });
+  handle('api:setFolder', async (projectId: string, folder: string) => {
+    const keyId = requireClient().ticket.id;
+    const chosen = await localFolder(folder);
+    const project = (await requireClient().http<{ project: Project }>('PUT', `/v1/projects/${enc(projectId)}/folder`, { folder: chosen })).project;
+    if (isLinux) folderStore.set(keyId, project.path, chosen);
+    await refreshHostAfterFolderChange();
+    return isLinux ? { ...project, localFolder: chosen } : project;
+  });
   handle('api:renameProject', (projectId: string, displayName: string) => requireClient().http('PUT', `/v1/projects/${enc(projectId)}`, { displayName }));
-  handle('api:deleteProject', (projectId: string) => requireClient().http('DELETE', `/v1/projects/${enc(projectId)}`));
+  handle('api:deleteProject', async (projectId: string) => {
+    const result = await requireClient().http('DELETE', `/v1/projects/${enc(projectId)}`);
+    await refreshHostAfterFolderChange();
+    return result;
+  });
   handle('api:usage', (days: number) => requireClient().http<UsageSummary>('GET', `/v1/usage?days=${days}&tz=${new Date().getTimezoneOffset()}`, undefined, 60_000));
   handle('api:quota', (refresh?: boolean) => requireClient().http<QuotaView>('GET', `/v1/quota${refresh ? '?refresh=1' : ''}`, undefined, 60_000));
   handle('api:refreshQuota', () => requireClient().http<QuotaView>('POST', '/v1/quota/refresh', undefined, 90_000));
@@ -426,11 +544,12 @@ async function start() {
 
 // 退出前先请网关停止任务（最多等 1.5 秒），再真正退出
 app.on('before-quit', (event) => {
-  if (quitting || !client) return;
+  if (quitting) return;
   event.preventDefault();
   quitting = true;
-  void stopTasks('退出').finally(() => {
+  void stopTasks('退出').finally(async () => {
     client?.stop();
+    await bridge?.close?.();
     app.quit();
   });
 });
