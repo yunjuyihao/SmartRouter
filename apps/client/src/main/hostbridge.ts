@@ -22,9 +22,19 @@ export interface HostBridgeState {
   hostKey: string;
 }
 
+export type HostPlatform = 'win32' | 'linux';
+
 export type HostBridgeStatus =
-  | { state: 'ready'; port: number; username: string; hostname: string; hostKey: string }
+  | { state: 'ready'; port: number; username: string; hostname: string; hostKey: string; platform: HostPlatform; message?: string }
   | { state: 'missing' | 'stopped' | 'installing' | 'failed'; message: string };
+
+/** Windows 常驻 sshd 与 Linux 临时工作区沙箱共用的接口。 */
+export interface HostBridgeLike {
+  status(folders?: string[]): Promise<HostBridgeStatus>;
+  authorize(publicKey: string): void;
+  install(): Promise<void>;
+  close?(): Promise<void> | void;
+}
 
 const run = (file: string, args: string[], timeout = 30_000) =>
   new Promise<{ code: number; out: string }>((resolve) => {
@@ -114,13 +124,13 @@ export function explainNoResult(r: { code: number; out: string }, log: string[])
  * 本机远程控制：电脑上常驻一个只监听 127.0.0.1 的 sshd（SYSTEM 计划任务，开机自启），
  * 只接受当前网关的那把公钥、只允许当前 Windows 用户。首次安装需要管理员确认一次。
  */
-export class HostBridge {
+export class HostBridge implements HostBridgeLike {
   constructor(
     private readonly payload: string,
     private readonly workDir: string,
   ) {}
 
-  async status(): Promise<HostBridgeStatus> {
+  async status(_folders: string[] = []): Promise<HostBridgeStatus> {
     if (process.platform !== 'win32') return { state: 'failed', message: '本机远程控制仅支持 Windows' };
     const s = readState();
     if (!s) return { state: 'missing', message: '尚未安装本机远程控制组件' };
@@ -130,7 +140,7 @@ export class HostBridge {
       for (let i = 0; i < 10 && !(await tcpOpen(s.port)); i++) await new Promise((r) => setTimeout(r, 500));
       if (!(await tcpOpen(s.port))) return { state: 'stopped', message: '本机 sshd 没有运行，需要重新安装（管理员确认一次）' };
     }
-    return { state: 'ready', port: s.port, username: s.username, hostname: hostname().replace(/[^A-Za-z0-9-]/g, '').slice(0, 63) || 'PC', hostKey: s.hostKey };
+    return { state: 'ready', port: s.port, username: s.username, hostname: hostname().replace(/[^A-Za-z0-9-]/g, '').slice(0, 63) || 'PC', hostKey: s.hostKey, platform: 'win32' };
   }
 
   /** 写入网关的登录公钥（只保留这一把）。authorized_keys 已授权当前用户修改，不需要管理员。 */

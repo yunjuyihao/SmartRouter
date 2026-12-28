@@ -4,10 +4,12 @@ import { slimHistory } from '../src/server.js';
 
 const host = { username: 'me', hostname: 'MY-PC', hostKey: 'k', port: 1, updatedAt: 0 } as unknown as Parameters<typeof hostGuidance>[0];
 const block = hostGuidance(host, 'C:\\论文', '/cfg', 'cf-1');
+const linuxHost = { ...host, platform: 'linux' } as unknown as Parameters<typeof hostGuidance>[0];
+const linuxBlock = hostGuidance(linuxHost, '/home/me/论文', '/cfg', 'cf-1');
 
 describe('stripGuidance', () => {
   it('removes every kind of appended guidance and keeps the words the user typed', () => {
-    for (const g of [block, serverGuidance(), serverGuidance(true)]) {
+    for (const g of [block, linuxBlock, serverGuidance(), serverGuidance(true)]) {
       expect(stripGuidance(`第一段\n\n第二段\n\n${g}`)).toBe('第一段\n\n第二段');
       expect(stripGuidance(`\n\n${g}`)).toBe('');
       // CloudCLI 在后面接的内容（附件清单等）留着
@@ -22,7 +24,17 @@ describe('stripGuidance', () => {
   });
 
   it('keeps guidance the user quoted: only the appended copy goes', () => {
-    for (const g of [block, serverGuidance(), serverGuidance(true)]) expect(stripGuidance(`这段是什么\n\n${block}\n\n${g}`)).toBe(`这段是什么\n\n${block}`);
+    for (const g of [block, linuxBlock, serverGuidance(), serverGuidance(true)]) expect(stripGuidance(`这段是什么\n\n${block}\n\n${g}`)).toBe(`这段是什么\n\n${block}`);
+  });
+
+  it('describes the Linux sandbox without Windows-specific instructions', () => {
+    expect(linuxBlock).toContain('本机是 MY-PC（`Linux`）');
+    expect(linuxBlock).toContain('/home/me/论文');
+    expect(linuxBlock).toContain('POSIX shell');
+    expect(linuxBlock).toContain('隔离的 Linux 环境');
+    expect(linuxBlock).toContain('只挂载了本 Key 绑定的项目文件夹');
+    expect(linuxBlock).not.toContain('cd /d');
+    expect(linuxBlock).not.toContain('Windows 用户主目录');
   });
 
   it('leaves ordinary text alone', () => {

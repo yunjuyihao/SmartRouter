@@ -1,6 +1,7 @@
 {
   "name": "@claudefans/client",
   "productName": "SmartRouter Client",
+  "desktopName": "smartrouter-client.desktop",
   "version": "2.9.0",
   "description": "SmartRouter Client：用签发的 Key 连接服务器，与服务器上的 Claude Code 对话",
   "author": "云居一号",
@@ -12,7 +13,8 @@
     "build": "node scripts/prepare-openssh.mjs && electron-vite build",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
-    "dist": "node scripts/prepare-openssh.mjs && electron-vite build && electron-builder --win"
+    "dist": "node scripts/prepare-openssh.mjs && electron-vite build && electron-builder --win",
+    "dist:linux": "node scripts/prepare-openssh.mjs && electron-vite build && electron-builder --linux"
   },
   "dependencies": {
     "ws": "^8.18.3"
@@ -63,7 +65,26 @@
           ]
         }
       ],
-      "icon": "resources/icon.ico"
+      "icon": "resources/icon.ico",
+      "extraResources": [
+        {
+          "from": "resources/openssh",
+          "to": "openssh",
+          "filter": [
+            "OpenSSH-Win64.zip"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "resources/icon.png",
+      "category": "Development",
+      "artifactName": "SmartRouter-Client-Linux-${version}.${ext}",
+      "executableName": "smartrouter-client",
+      "syncDesktopName": true
     },
     "nsis": {
       "artifactName": "SmartRouter-Client-Setup-${version}.${ext}",
@@ -73,15 +94,6 @@
     },
     "electronDownload": {
       "mirror": "https://npmmirror.com/mirrors/electron/"
-    },
-    "extraResources": [
-      {
-        "from": "resources/openssh",
-        "to": "openssh",
-        "filter": [
-          "OpenSSH-Win64.zip"
-        ]
-      }
-    ]
+    }
   }
 }

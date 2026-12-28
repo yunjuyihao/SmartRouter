@@ -1,12 +1,21 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { AGY_AUTO_COMPACT_TOKENS, AgyRuntime, childEnv, parseModels, parseUsage } from '../src/agy.js';
 import { summarize } from '../src/usage.js';
 import { AGY_MODELS, AGY_USAGE, agyCli, fakeAgy, type FakeAgy } from './fakeagy.js';
 
 type Frame = Record<string, any>;
+
+// 用可写的临时目录，测试才能在非 root 的 Linux 上运行；之前写死的 /w、/work 在 Linux 上不是用户可写目录。
+const projectRoot = mkdtempSync(join(tmpdir(), 'cfgw-agy-projects-'));
+afterAll(() => rmSync(projectRoot, { recursive: true, force: true }));
+const p1 = join(projectRoot, 'p1');
+const p9 = join(projectRoot, 'p9');
+const w = join(projectRoot, 'w');
+const other = join(projectRoot, 'other');
+const otherNotCreated = join(projectRoot, 'other-not-created');
 
 function setup(opts: { fake?: FakeAgy; stateDir?: string; cancelGraceMs?: number } = {}) {
   const fake = opts.fake ?? fakeAgy();
@@ -69,8 +78,8 @@ describe('agy output parsing', () => {
 describe('AgyRuntime', () => {
   it('runs a turn: streams it the way CloudCLI does, records history, title, context and usage', async () => {
     const { agy, fake, frames, next } = setup();
-    const s = agy.create('/work/p1');
-    expect(agy.list('/work/p1').map((x) => x.id)).toEqual([s.id]);
+    const s = agy.create(p1);
+    expect(agy.list(p1).map((x) => x.id)).toEqual([s.id]);
     expect(send(agy, s.id, 'say hello', { display: 'say hello（原话）' })).toBe(true);
     // 同一对话已有一轮在跑：不接受第二条
     expect(send(agy, s.id, 'again')).toBe(false);
@@ -101,8 +110,8 @@ describe('AgyRuntime', () => {
     expect((await agy.history(s.id, 2, 0)).messages.map((m) => m.kind)).toEqual(['tool_result', 'text']);
     expect((await agy.history(s.id, 2, 2)).hasMore).toBe(true);
     expect(agy.get(s.id)!.title).toBe('Say Hello');
-    expect(agy.records(['/work/p1'])).toMatchObject([{ provider: 'agy', model: 'gemini-4-neon', input: 100, output: 20, cacheRead: 50 }]);
-    expect(agy.records(['/work/other'])).toEqual([]);
+    expect(agy.records([p1])).toMatchObject([{ provider: 'agy', model: 'gemini-4-neon', input: 100, output: 20, cacheRead: 50 }]);
+    expect(agy.records([other])).toEqual([]);
     // 模型与思考强度只在变化时设定
     const configs = () => fake.calls.filter((c) => c.method === 'session/set_config_option').map((c) => `${c.params!.configId}=${c.params!.value}`);
     expect(configs()).toEqual(['model=gemini-4-neon', 'thought_level=low']);
@@ -113,7 +122,7 @@ describe('AgyRuntime', () => {
     await next((f) => f.kind === 'complete' && f.seq === 4);
     expect(configs()).toEqual(['model=gemini-4-neon', 'thought_level=low', 'model=claude-opus-5-5', 'thought_level=high']);
     // 一个进程承载全部对话
-    const s2 = agy.create('/work/p1');
+    const s2 = agy.create(p1);
     send(agy, s2.id, 'plain');
     await next((f) => f.kind === 'complete' && f.seq === 4);
     expect(fake.starts).toBe(1);
@@ -122,7 +131,7 @@ describe('AgyRuntime', () => {
 
   it('shows a manual /compact the way Claude does: compacting, then compacted with the size before', async () => {
     const { agy, frames, next } = setup();
-    const s = agy.create('/work/p1');
+    const s = agy.create(p1);
     send(agy, s.id, 'say hello');
     await next((f) => f.kind === 'complete');
     frames.length = 0;
@@ -143,13 +152,13 @@ describe('AgyRuntime', () => {
     // agy 报的 14758 是总结调用本身的量，不当成压缩后的上下文；下一轮再更新
     expect(page.tokenUsage).toBeUndefined();
     // 总结调用照常计费
-    expect(agy.records(['/work/p1']).at(-1)).toMatchObject({ input: 3769, output: 531, cacheRead: 10458 });
+    expect(agy.records([p1]).at(-1)).toMatchObject({ input: 3769, output: 531, cacheRead: 10458 });
     agy.close();
   });
 
   it('notices agy compacting on its own mid-turn and says so', async () => {
     const { agy, frames, next } = setup();
-    const s = agy.create('/work/p1');
+    const s = agy.create(p1);
     send(agy, s.id, 'big');
     await next((f) => f.kind === 'complete');
     expect(frames.some((f) => f.compact)).toBe(false);
@@ -165,7 +174,7 @@ describe('AgyRuntime', () => {
 
   it('replays the running turn to a client that (re)subscribes, and reports idle afterwards', async () => {
     const { agy, next } = setup();
-    const s = agy.create('/w');
+    const s = agy.create(w);
     send(agy, s.id, 'hold');
     await next((f) => f.kind === 'stream_delta');
     const replay = agy.subscribe(s.id, 0);
@@ -182,7 +191,7 @@ describe('AgyRuntime', () => {
 
   it('treats a stop agy does not answer as done after the grace period', async () => {
     const { agy, next, logs } = setup({ cancelGraceMs: 200 });
-    const s = agy.create('/w');
+    const s = agy.create(w);
     send(agy, s.id, 'deaf');
     await next((f) => f.kind === 'stream_delta');
     agy.cancel(s.id);
@@ -194,7 +203,7 @@ describe('AgyRuntime', () => {
 
   it('delivers an interjection into the running turn and ends the turn only when agy is really done', async () => {
     const { agy, next, frames } = setup();
-    const s = agy.create('/w');
+    const s = agy.create(w);
     send(agy, s.id, 'steerable');
     await next((f) => f.kind === 'stream_delta');
     expect(agy.steer(s.id, 'also say hello', 'cm1')).toBe(true);
@@ -211,7 +220,7 @@ describe('AgyRuntime', () => {
 
   it('survives agy crashing: the turn ends with an error, the next message restarts agy and reloads the conversation', async () => {
     const { agy, fake, next, frames } = setup();
-    const s = agy.create('/w');
+    const s = agy.create(w);
     send(agy, s.id, 'plain');
     await next((f) => f.kind === 'complete');
     const error = next((f) => f.kind === 'error');
@@ -224,7 +233,7 @@ describe('AgyRuntime', () => {
     await next((f) => f.kind === 'complete');
     expect(fake.starts).toBe(2);
     const load = fake.calls.find((c) => c.method === 'session/load');
-    expect(load?.params).toMatchObject({ sessionId: agy.get(s.id)!.acpId, cwd: '/w' });
+    expect(load?.params).toMatchObject({ sessionId: agy.get(s.id)!.acpId, cwd: w });
     // 加载时 agy 回放的旧内容不会被当成新的输出
     expect(frames.some((f) => f.content === 'old answer')).toBe(false);
     expect((await agy.history(s.id, undefined, 0)).messages.filter((m) => m.kind === 'error')).toHaveLength(1);
@@ -234,14 +243,14 @@ describe('AgyRuntime', () => {
   it('starts a fresh agy conversation when agy no longer has the old one', async () => {
     const stateDir = mkdtempSync(join(tmpdir(), 'cfgw-agy-'));
     const first = setup({ stateDir });
-    const s = first.agy.create('/w');
+    const s = first.agy.create(w);
     send(first.agy, s.id, 'plain');
     await first.next((f) => f.kind === 'complete');
     first.agy.close();
     // 换一个"全新的"agy（不认识旧对话）：网关重新读回会话与用量，新建一个 agy 对话接着用
     const second = setup({ stateDir });
     expect(second.agy.get(s.id)!.acpId).toBe('acp-1');
-    expect(second.agy.records(['/w'])).toHaveLength(1);
+    expect(second.agy.records([w])).toHaveLength(1);
     send(second.agy, s.id, 'plain');
     await second.next((f) => f.kind === 'complete');
     expect(second.fake.calls.map((c) => c.method)).toContain('session/new');
@@ -251,15 +260,15 @@ describe('AgyRuntime', () => {
 
   it('renames, archives and searches conversations', async () => {
     const { agy, next } = setup();
-    const s = agy.create('/w');
+    const s = agy.create(w);
     send(agy, s.id, 'say hello');
     await next((f) => f.kind === 'complete');
     agy.rename(s.id, '我的对话');
-    expect(agy.list('/w')[0]!.summary).toBe('我的对话');
-    expect(await agy.search(new Set(['/w']), 'hello!')).toEqual([{ projectPath: '/w', sessionId: s.id, snippet: 'Hello!' }]);
-    expect(await agy.search(new Set(['/other']), 'hello')).toEqual([]);
+    expect(agy.list(w)[0]!.summary).toBe('我的对话');
+    expect(await agy.search(new Set([w]), 'hello!')).toEqual([{ projectPath: w, sessionId: s.id, snippet: 'Hello!' }]);
+    expect(await agy.search(new Set([otherNotCreated]), 'hello')).toEqual([]);
     agy.archive(s.id);
-    expect(agy.list('/w')).toEqual([]);
+    expect(agy.list(w)).toEqual([]);
     expect(agy.has(s.id)).toBe(true);
     agy.close();
   });
@@ -285,10 +294,10 @@ describe('AgyRuntime', () => {
 
   it('records usage under the model agy actually used when the client did not pick one', async () => {
     const { agy, next } = setup();
-    const s = agy.create('/work/p9');
+    const s = agy.create(p9);
     expect(send(agy, s.id, 'hi', { model: undefined })).toBe(true);
     await next((f) => f.kind === 'complete');
-    expect(agy.records(['/work/p9'])).toMatchObject([{ model: 'gemini-4-hydrogen' }]);
+    expect(agy.records([p9])).toMatchObject([{ model: 'gemini-4-hydrogen' }]);
     agy.close();
   });
 });

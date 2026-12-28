@@ -728,6 +728,34 @@ describe('gateway', () => {
     a.ws.close();
   });
 
+  it('records a Linux client host platform and defaults old clients to Windows', async () => {
+    const a = await client(secretA);
+    await a.next((f) => f.kind === 'cf_hello');
+    const hostKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+    const platform = () => gateway.state.byDigest(digestOf(secretA))!.host?.platform;
+    try {
+      a.frames.length = 0;
+      a.ws.send(JSON.stringify({ type: 'cf.host.register', username: 'me', hostname: 'MY-LINUX', hostKey, platform: 'linux' }));
+      await a.next((f) => f.kind === 'cf_host_ready');
+      expect(platform()).toBe('linux');
+
+      a.frames.length = 0;
+      a.ws.send(JSON.stringify({ type: 'cf.host.register', username: 'me', hostname: 'MY-LINUX', hostKey, platform: 'freebsd' }));
+      expect((await a.next((f) => f.kind === 'protocol_error')).code).toBe('HOST_INVALID');
+      expect(platform()).toBe('linux');
+
+      a.frames.length = 0;
+      a.ws.send(JSON.stringify({ type: 'cf.host.register', username: 'me', hostname: 'MY-PC', hostKey }));
+      await a.next((f) => f.kind === 'cf_host_ready');
+      expect(platform()).toBe('win32');
+    } finally {
+      a.frames.length = 0;
+      a.ws.send(JSON.stringify({ type: 'cf.host.register', username: 'me', hostname: 'MY-PC', hostKey, platform: 'win32' }));
+      await a.next((f) => f.kind === 'cf_host_ready').catch(() => undefined);
+      a.ws.close();
+    }
+  });
+
   it('accepts Windows user names with Chinese, spaces and symbols for the host bridge', async () => {
     const a = await client(secretA);
     await a.next((f) => f.kind === 'cf_hello');

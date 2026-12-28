@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { atomicWrite, type HostRecord } from './state.js';
+import { atomicWrite, type HostPlatform, type HostRecord } from './state.js';
 
 /** 每把 Key 一套：服务器上的 Claude 用它经回连通道 SSH 登录客户端电脑。 */
 export class HostSsh {
@@ -115,12 +115,17 @@ export function serverGuidance(pcOffline = false): string {
 
 /** 对话里给 Claude 的本机说明（与 Claude Code 远程会话的说明保持同样的写法）。 */
 export function hostGuidance(host: HostRecord, folder: string, configPath: string, alias: string): string {
+  const platform: HostPlatform = host.platform === 'linux' ? 'linux' : 'win32';
+  const linux = platform === 'linux';
+  const remote = `ssh -F ${configPath} ${alias}`;
   return [
-    `本机是 ${host.hostname}（\`Windows\`），项目文件夹是 \`${folder}\`。把它当作本次会话的项目根目录，用户说「这里」「这个项目」或「我的电脑」时，就使用这个目录。`,
+    `本机是 ${host.hostname}（\`${linux ? 'Linux' : 'Windows'}\`），项目文件夹是 \`${folder}\`。把它当作本次会话的项目根目录，用户说「这里」「这个项目」或「我的电脑」时，就使用这个目录。`,
     '',
-    `需要操作项目时，通过 \`ssh -F ${configPath} ${alias}\` 连接本机。通过同一连接读取项目说明、查找和修改文件、运行 Git、构建及测试。项目修改和生成的文件都保存在本机项目目录里。`,
+    `需要操作项目时，通过 \`${remote}\` 连接本机。通过同一连接读取项目说明、查找和修改文件、运行 Git、构建及测试。项目修改和生成的文件都保存在本机项目目录里。`,
     '',
-    `注意：SSH 登录后所在的是 Windows 用户主目录，不是项目目录，默认命令行是 cmd。所以每条命令都要先进入项目目录，例如 \`ssh -F ${configPath} ${alias} 'cd /d "${folder}" && dir'\`；用 PowerShell 时先 \`Set-Location -LiteralPath '${folder}'\`。不要在用户主目录或磁盘根目录下递归列文件（会非常慢），了解项目结构时先看顶层目录，或用 \`git ls-files\`。`,
+    linux
+      ? `注意：SSH 登录后所在的是一个隔离的 Linux 环境，不是项目目录，命令用 POSIX shell。每条命令都要先进入项目目录，例如 \`${remote} 'cd <项目文件夹> && ls -la'\`（把 \`<项目文件夹>\` 换成上面的路径，路径含空格时用单引号括起来）。不要使用 Windows 的 \`cmd\` 或 PowerShell 语法。沙箱只挂载了本 Key 绑定的项目文件夹和系统程序，本机其他文件和用户目录不可访问；请只操作项目目录，需要项目外文件时先向用户确认。`
+      : `注意：SSH 登录后所在的是 Windows 用户主目录，不是项目目录，默认命令行是 cmd。所以每条命令都要先进入项目目录，例如 \`${remote} 'cd /d "${folder}" && dir'\`；用 PowerShell 时先 \`Set-Location -LiteralPath '${folder}'\`。不要在用户主目录或磁盘根目录下递归列文件（会非常慢），了解项目结构时先看顶层目录，或用 \`git ls-files\`。`,
     '',
     '如果操作失败，先检查实际错误，在现有权限内能解决就继续。仅在需要用户提供信息或确认时再询问。',
     '',
@@ -135,12 +140,12 @@ export function hostGuidance(host: HostRecord, folder: string, configPath: strin
 }
 
 /** 附加说明各段的开头，含以前网关的写法。改上面的说明时，新段落的开头要加到这里，否则会显示给用户。 */
-const HOST_START = /^本机是 [^\n]{1,100}（`Windows`），/;
+const HOST_START = /^本机是 [^\n]{1,100}（`(?:Windows|Linux)`），/;
 const PHONE_START = '用户正在手机上对话，用户的电脑当前不在线';
 const DISK_START = '这台服务器（VPS）的硬盘';
 const OTHER_STARTS = [
   '需要操作项目时，通过 `ssh -F ',
-  '注意：SSH 登录后所在的是 Windows 用户主目录',
+  '注意：SSH 登录后所在的是',
   '如果操作失败，先检查实际错误',
   '严禁在这台服务器（VPS）上运行',
   '你的回复会在 SmartRouter 图形界面里渲染',

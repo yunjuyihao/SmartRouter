@@ -44,8 +44,12 @@ export interface HostRecord {
   hostname: string;
   /** 客户端 sshd 的主机公钥（known_hosts 一行的类型与内容） */
   hostKey: string;
+  /** 客户端电脑的系统；未提供时按 Windows 处理（旧客户端）。 */
+  platform?: HostPlatform;
   updatedAt: number;
 }
+
+export type HostPlatform = 'win32' | 'linux';
 
 const HOST_PORT_BASE = 47100;
 const HOST_PORT_MAX = 47999;
@@ -81,12 +85,20 @@ interface StateFile {
 /** 用量折算人民币的固定汇率：1 美元 = 7 元（管理端与客户端一致，不提供修改） */
 export const USD_CNY = 7;
 
-/** Windows 绝对路径（盘符或 UNC），不含控制字符与引号。 */
+/** 本机文件夹：Windows 盘符/UNC 路径，或 POSIX 绝对路径。 */
 export function validFolder(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (raw.startsWith('/')) {
+    const folder = raw.replace(/\/+$/, '');
+    if (!folder || folder.length > 4096 || /[\x00-\x1f\x7f]/.test(folder)) {
+      throw new Error('请选择本机的文件夹（POSIX 绝对路径）');
+    }
+    return folder;
+  }
   let folder = typeof value === 'string' ? value.trim().replace(/[\\/]+$/, '') : '';
   if (/^[A-Za-z]:$/.test(folder)) folder += '\\'; // 盘符根目录保留结尾的反斜杠
   if (!folder || folder.length > 260 || /[\x00-\x1f"<>|?*]/.test(folder.slice(2)) || !/^(?:[A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)/.test(folder + '\\')) {
-    throw new Error('请选择本机的文件夹（Windows 绝对路径）');
+    throw new Error('请选择本机的文件夹（Windows 或 POSIX 绝对路径）');
   }
   return folder;
 }

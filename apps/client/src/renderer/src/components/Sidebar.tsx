@@ -372,6 +372,9 @@ export function Sidebar({ conn, projects, listVersion, active, onOpen, onRefresh
         </div>
         {conn.status === 'disconnected' && conn.error && <div className="status-sub">{conn.error}</div>}
         {!mobile && host.state === 'needs-install' && <HostInstall message={host.message} />}
+        {!mobile && host.state === 'failed' && (
+          <Alert type="error" showIcon style={{ fontSize: 12 }} message="本机远程控制不可用" description={host.message} />
+        )}
         {mobile && <BackgroundHint />}
         {online && quota.q && <Quota q={quota.q} />}
         {online && <TodayUsage onOpen={onUsage} codex={providers.some((pv) => pv.id === 'codex')} agy={providers.some((pv) => pv.id === 'agy')} />}
