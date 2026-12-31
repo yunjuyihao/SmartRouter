@@ -1,32 +1,41 @@
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { priceNanos, priceOpenAiNanos } from '../src/pricing.js';
 import { CodexUsageIndex, UsageIndex, encodeProjectDir, summarize } from '../src/usage.js';
 
 const line = (id: string, model: string, usage: Record<string, unknown>, ts = '2026-11-29T02:00:00.000Z') =>
   JSON.stringify({ type: 'assistant', timestamp: ts, message: { id, model, usage } }) + '\n';
 
+/** 把新内容读进来，再查这些项目的用量 */
+const opened = new Set<UsageIndex | CodexUsageIndex>();
+afterAll(() => Promise.all([...opened].map((index) => index.stop())));
+const read = async (index: UsageIndex | CodexUsageIndex, paths: string[]) => {
+  opened.add(index);
+  await index.refresh();
+  return index.records(paths);
+};
+
 describe('pricing', () => {
-  it('prices opus 5.5 with 5m and 1h cache writes', () => {
+  it('prices opus 5.5 with 5m and 1h cache writes', async () => {
     // 1000 输入×4000 + 100 输出×20000 + 1000 读×200 + 写：600(5m)×5000 + 400(1h)×8000
     const n = priceNanos('claude-opus-5-5', { input: 1000, output: 100, cacheRead: 1000, cacheWrite: 1000, cacheWrite1h: 400 });
     expect(n).toBe(4_000_000 + 2_000_000 + 200_000 + 3_000_000 + 3_200_000);
   });
-  it('prices the 5.6 models', () => {
+  it('prices the 5.6 models', async () => {
     const t = { input: 1000, output: 100, cacheRead: 1000, cacheWrite: 1000, cacheWrite1h: 400 };
     expect(priceNanos('claude-opus-5-6', t)).toBe(4_000_000 + 2_000_000 + 200_000 + 3_000_000 + 3_200_000);
     expect(priceNanos('claude-sonnet-5-6[1m]', t)).toBe(2_000_000 + 1_000_000 + 100_000 + 1_500_000 + 1_600_000);
   });
-  it('handles suffixes and unknown models', () => {
+  it('handles suffixes and unknown models', async () => {
     expect(priceNanos('claude-sonnet-5-5[1m]', { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 })).toBe(2000);
     expect(priceNanos('gpt-x', { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 })).toBeNull();
   });
 });
 
 describe('UsageIndex', () => {
-  it('dedups repeated message lines, reads appended lines incrementally, and buckets by local day', () => {
+  it('dedups repeated message lines, reads appended lines incrementally, and buckets by local day', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cfusage-'));
     const project = '/home/u/claudefans-projects/abc/论文';
     const dir = join(root, encodeProjectDir(project));
@@ -35,9 +44,9 @@ describe('UsageIndex', () => {
     writeFileSync(file, line('m1', 'claude-opus-5-5', { input_tokens: 10, output_tokens: 1 }) + line('m1', 'claude-opus-5-5', { input_tokens: 10, output_tokens: 50 }) + '{bad json\n');
     writeFileSync(join(dir, 'sess', 'subagents', 'a.jsonl'), line('m2', 'claude-haiku-5-5', { input_tokens: 1000, output_tokens: 100 }));
     const index = new UsageIndex(root);
-    expect(index.records([project]).map((r) => [r.id, r.output]).sort()).toEqual([['m1', 50], ['m2', 100]]);
+    expect((await read(index, [project])).map((r) => [r.id, r.output]).sort()).toEqual([['m1', 50], ['m2', 100]]);
     appendFileSync(file, line('m3', 'claude-opus-5-5', { input_tokens: 5, output_tokens: 5 }, '2026-11-28T15:30:00.000Z'));
-    const records = index.records([project]);
+    const records = (await read(index, [project]));
     expect(records).toHaveLength(3);
     const s = summarize(records, { days: 7, rate: 7, tzOffsetMinutes: -480, now: Date.parse('2026-11-29T03:00:00Z') });
     expect(s.totals.requests).toBe(3);
@@ -48,7 +57,7 @@ describe('UsageIndex', () => {
     expect(s.byModel.map((m) => m.model)).toContain('opus-5-5');
   });
 
-  it('also counts Claude started in a subfolder of the project, confirmed by the working directory it recorded', () => {
+  it('also counts Claude started in a subfolder of the project, confirmed by the working directory it recorded', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cfusage-'));
     const rec = (cwd: string, id: string) => JSON.stringify({ type: 'user', cwd, message: { role: 'user', content: 'hi' } }) + '\n' + line(id, 'claude-opus-5-5', { input_tokens: 10, output_tokens: 1 });
     const put = (dir: string, file: string, body: string) => {
@@ -64,13 +73,13 @@ describe('UsageIndex', () => {
     put(encodeProjectDir('/w/p/x'), 'nocwd.jsonl', line('nocwd', 'claude-opus-5-5', { input_tokens: 1, output_tokens: 1 }));
     writeFileSync(join(root, encodeProjectDir('/w/p') + '-stray.jsonl'), rec('/w/p', 'stray'));
     const index = new UsageIndex(root);
-    expect(index.records(['/w/p']).map((r) => r.id).sort()).toEqual(['main', 'sub', 'subagent']);
-    expect(index.records(['/w/p/']).map((r) => r.id).sort()).toEqual(['main', 'sub', 'subagent']);
-    expect(index.records(['/w/p-other']).map((r) => r.id)).toEqual(['other']);
-    expect(index.records(['/w/p', '/w/p/frontend'])).toHaveLength(3);
+    expect((await read(index, ['/w/p'])).map((r) => r.id).sort()).toEqual(['main', 'sub', 'subagent']);
+    expect((await read(index, ['/w/p/'])).map((r) => r.id).sort()).toEqual(['main', 'sub', 'subagent']);
+    expect((await read(index, ['/w/p-other'])).map((r) => r.id)).toEqual(['other']);
+    expect((await read(index, ['/w/p', '/w/p/frontend']))).toHaveLength(3);
   });
 
-  it('bills Claude WebSearch at $0.01 per search from the recorded search count', () => {
+  it('bills Claude WebSearch at $0.01 per search from the recorded search count', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cfusage-'));
     const project = '/w/search';
     const dir = join(root, encodeProjectDir(project));
@@ -93,7 +102,7 @@ describe('UsageIndex', () => {
     );
     // 续聊时旧记录被复制到新会话文件：同一个工具调用只算一次
     writeFileSync(join(dir, 's2.jsonl'), result('toolu_a', 1));
-    const s = summarize(new UsageIndex(root).records([project]), { days: 7, rate: 7, tzOffsetMinutes: -480, now: Date.parse('2026-12-18T03:00:00Z') });
+    const s = summarize(await read(new UsageIndex(root), [project]), { days: 7, rate: 7, tzOffsetMinutes: -480, now: Date.parse('2026-12-18T03:00:00Z') });
     const search = s.byModel.find((m) => m.model === '联网搜索');
     expect(search).toMatchObject({ requests: 2, priced: true, input: 0, output: 0 });
     expect(search?.costUsd).toBeCloseTo(0.03, 12);
@@ -105,7 +114,7 @@ describe('CodexUsageIndex', () => {
   const ev = (type: string, payload: Record<string, unknown>, ts = '2026-12-12T03:00:00.000Z') => JSON.stringify({ timestamp: ts, type, payload }) + '\n';
   const usage = (input: number, cached: number, output: number, total: number) => ({ input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: 0, output_tokens: output, reasoning_output_tokens: 1, total_tokens: total });
 
-  it('reads per-request records of the projects it is asked about, splits cached input, and appends incrementally', () => {
+  it('reads per-request records of the projects it is asked about, splits cached input, and appends incrementally', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cfcodex-'));
     const day = join(root, '2026', '12', '12');
     mkdirSync(day, { recursive: true });
@@ -130,19 +139,19 @@ describe('CodexUsageIndex', () => {
         ev('event_msg', { type: 'token_count', info: { total_token_usage: usage(300, 0, 30, 330), last_token_usage: usage(200, 0, 20, 220) } }),
     );
     const index = new CodexUsageIndex(root);
-    const records = index.records(['/w/项目一']);
+    const records = (await read(index, ['/w/项目一']));
     expect(records).toHaveLength(3);
     const first = records.find((r) => r.id === 'codex:resp_1')!;
     expect(first).toMatchObject({ provider: 'codex', model: 'gpt-5.6-sol', input: 600, cacheRead: 400, output: 50 });
     expect(records.filter((r) => r.id !== 'codex:resp_1').map((r) => r.input).sort()).toEqual([100, 200]);
-    expect(index.records(['/w/项目二'])).toHaveLength(1);
-    expect(index.records([])).toEqual([]);
+    expect((await read(index, ['/w/项目二']))).toHaveLength(1);
+    expect((await read(index, []))).toEqual([]);
 
     appendFileSync(one, ev('token_usage_record', { response_id: 'resp_2', usage: usage(2000, 1000, 80, 2080) }));
-    expect(index.records(['/w/项目一'])).toHaveLength(4);
+    expect((await read(index, ['/w/项目一']))).toHaveLength(4);
 
     // 按 OpenAI API 标准价折算，费用与逐条计价之和一致
-    const list = index.records(['/w/项目一']);
+    const list = (await read(index, ['/w/项目一']));
     const s = summarize(list, { days: 30, rate: 7, tzOffsetMinutes: 0, now: Date.parse('2026-12-12T12:00:00Z') });
     expect(s.totals.requests).toBe(4);
     expect(s.totals.costUsd).toBeCloseTo(list.reduce((n, r) => n + (priceOpenAiNanos(r.model, r) ?? 0), 0) / 1e9, 12);
@@ -152,7 +161,7 @@ describe('CodexUsageIndex', () => {
     expect(s.byModel.find((m) => m.model === 'gpt-5.6-sol')?.priced).toBe(true);
   });
 
-  it('charges image generation at $0.10 each and web searches at $0.01 each, once per item', () => {
+  it('charges image generation at $0.10 each and web searches at $0.01 each, once per item', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cfcodex-'));
     const day = join(root, '2026', '12', '18');
     mkdirSync(day, { recursive: true });
@@ -170,7 +179,7 @@ describe('CodexUsageIndex', () => {
         done({ kind: 'web.search', id: 'exec-s2', query: '', action: { type: 'other' } }) +
         done({ kind: 'clock.sleep', id: 'exec-z' }),
     );
-    const records = new CodexUsageIndex(root).records(['/w/p']);
+    const records = await read(new CodexUsageIndex(root), ['/w/p']);
     expect(records).toHaveLength(4);
     const s = summarize(records, { days: 30, rate: 7, tzOffsetMinutes: 0, now: Date.parse('2026-12-12T12:00:00Z') });
     expect(s.byModel.find((m) => m.model === '图片生成')).toMatchObject({ requests: 1, priced: true });
@@ -182,7 +191,7 @@ describe('CodexUsageIndex', () => {
     expect(s.unpricedModels).toEqual([]);
   });
 
-  it('reports the context in use as the latest request, not the running total of the whole conversation', () => {
+  it('reports the context in use as the latest request, not the running total of the whole conversation', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cfcodex-'));
     const day = join(root, '2026', '12', '17');
     mkdirSync(day, { recursive: true });
@@ -193,18 +202,18 @@ describe('CodexUsageIndex', () => {
         ev('event_msg', { type: 'token_count', info: { total_token_usage: usage(150_000_000, 148_000_000, 400_000, 150_400_000), last_token_usage: usage(173_494, 173_053, 359, 173_853), model_context_window: 258_400 } }),
     );
     const index = new CodexUsageIndex(root);
-    expect(index.context('53b34b3f-83b9-4d33-b800-e34473315010')).toEqual({ used: 173_853, total: 258_400 });
+    expect(await index.context('53b34b3f-83b9-4d33-b800-e34473315010')).toEqual({ used: 173_853, total: 258_400 });
     // 压缩上下文后下一次请求变小，跟着变
     appendFileSync(file, ev('event_msg', { type: 'token_count', info: { total_token_usage: usage(150_030_000, 148_000_000, 400_100, 150_430_100), last_token_usage: usage(30_000, 0, 100, 30_100), model_context_window: 258_400 } }));
-    expect(index.context('53b34b3f-83b9-4d33-b800-e34473315010')).toEqual({ used: 30_100, total: 258_400 });
-    expect(index.context('no-such-thread-id')).toBeUndefined();
-    expect(index.context('../../etc')).toBeUndefined();
+    expect(await index.context('53b34b3f-83b9-4d33-b800-e34473315010')).toEqual({ used: 30_100, total: 258_400 });
+    expect(await index.context('no-such-thread-id')).toBeUndefined();
+    expect(await index.context('../../etc')).toBeUndefined();
   });
 });
 
 describe('Codex pricing at OpenAI API list prices', () => {
   const t = (input: number, cacheRead: number, output: number, cacheWrite = 0) => ({ input, cacheRead, output, cacheWrite, cacheWrite1h: 0 });
-  it('prices input, cached input, cache writes and output, switching to long-context rates above 272K', () => {
+  it('prices input, cached input, cache writes and output, switching to long-context rates above 272K', async () => {
     // gpt-6.3-astra：官方价（$8 / $0.4 / $40，缓存写入 $10）的 1/2
     expect(priceOpenAiNanos('gpt-6.3-astra', t(1000, 2000, 100, 300))).toBeCloseTo((1000 * 8000 + 2000 * 400 + 300 * 10000 + 100 * 40000) / 2, 3);
     // 超过 272K：输入类 ×2，输出 ×1.5

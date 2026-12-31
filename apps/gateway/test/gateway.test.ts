@@ -39,6 +39,8 @@ const busyElsewhere = new Set<string>();
 const deletedProjects: string[] = [];
 /** 向 CloudCLI 要过对话记录的会话 */
 const historyAsked: string[] = [];
+/** 假 CloudCLI 看到的根目录（它的 /tmp 在这里） */
+const cloudRootDir = mkdtempSync(join(tmpdir(), 'cfgw-root-'));
 const claudeProjectsDir = mkdtempSync(join(tmpdir(), 'cfgw-projects-'));
 /** 每个会话当前这一轮的事件（订阅时补发） */
 const runEvents = new Map<string, Frame[]>();
@@ -298,6 +300,7 @@ beforeAll(async () => {
     stopSteps: [150, 300, 450, 600, 750, 900],
     taskStopSteps: [100, 200, 300],
     assetsDir: '/assets',
+    replyImages: { cloudRoot: () => cloudRootDir },
     agy: { launcher: fakeAgy().launcher, cli: agyCli, cancelGraceMs: 300 },
   });
   gateway.state.setLimits({ total: 1, perKey: 1, queue: 3 });
@@ -539,28 +542,40 @@ describe('gateway', () => {
     // 用量记录按项目读取：A 的项目里有一条一小时前、一条刚刚的
     gateway.usage.records = (paths: string[]) => (paths.some((p) => key.projects.includes(p)) ? [rec('old', now - 3_600_000), rec('new', now)] : []);
     try {
-      const summary = () => gateway.manage({ op: 'usage.summary', days: 1 }) as { keys: Array<{ id: string; usageResetAt: number | null; totals: { requests: number } }>; totals: { requests: number } };
-      const mine = () => summary().keys.find((k) => k.id === key.id)!;
-      expect(mine().totals.requests).toBe(2);
-      expect(mine().usageResetAt).toBeNull();
+      const summary = async () => (await gateway.manageAsync({ op: 'usage.summary', days: 1 })) as { keys: Array<{ id: string; usageResetAt: number | null; totals: { requests: number } }>; totals: { requests: number } };
+      const mine = async () => (await summary()).keys.find((k) => k.id === key.id)!;
+      expect((await mine()).totals.requests).toBe(2);
+      expect((await mine()).usageResetAt).toBeNull();
       const reset = gateway.manage({ op: 'keys.resetUsage', id: key.id }) as { usageResetAt: number; digest?: string };
       expect(reset.usageResetAt).toBeGreaterThanOrEqual(now);
       expect(reset.digest).toBeUndefined();
       // 归零之后的新记录才算
       gateway.usage.records = (paths: string[]) => (paths.some((p) => key.projects.includes(p)) ? [rec('old', now - 3_600_000), rec('new', now), rec('after', reset.usageResetAt + 1)] : []);
-      expect(mine().totals.requests).toBe(1);
-      expect(mine().usageResetAt).toBe(reset.usageResetAt);
-      expect(summary().totals.requests).toBe(1);
+      expect((await mine()).totals.requests).toBe(1);
+      expect((await mine()).usageResetAt).toBe(reset.usageResetAt);
+      expect((await summary()).totals.requests).toBe(1);
       // 客户端里这把 Key 看到的用量也从零算起
       const own = (await api(secretA, 'GET', '/v1/usage?days=1')).body as { totals: { requests: number } };
       expect(own.totals.requests).toBe(1);
       expect((gateway.manage({ op: 'keys.list' }) as Array<{ id: string; usageResetAt?: number }>).find((k) => k.id === key.id)!.usageResetAt).toBe(reset.usageResetAt);
+      // 只归零 Codex：Claude 的不变；再只归零 Claude
+      const resets = async () => ((await mine()) as unknown as { usageResets: Record<string, number | null> }).usageResets;
+      expect(await resets()).toEqual({ claude: reset.usageResetAt, codex: reset.usageResetAt, agy: reset.usageResetAt });
+      await new Promise((r) => setTimeout(r, 5));
+      const codex = gateway.manage({ op: 'keys.resetUsage', id: key.id, provider: 'codex' }) as { usageResets: { codex: number } };
+      expect(codex.usageResets.codex).toBeGreaterThan(reset.usageResetAt);
+      expect(await resets()).toEqual({ claude: reset.usageResetAt, codex: codex.usageResets.codex, agy: reset.usageResetAt });
+      expect((await mine()).totals.requests).toBe(1);
+      gateway.manage({ op: 'keys.resetUsage', id: key.id, provider: 'claude' });
+      expect((await mine()).totals.requests).toBe(0);
+      expect((await resets()).agy).toBe(reset.usageResetAt);
+      expect(() => gateway.manage({ op: 'keys.resetUsage', id: key.id, provider: 'gpt' })).toThrow('对话类型无效');
     } finally {
       gateway.usage.records = original;
     }
   });
 
-  it('gives the manager a per-day breakdown for each key', () => {
+  it('gives the manager a per-day breakdown for each key', async () => {
     // 用 B：A 的用量在上一个用例里归零过，更早的记录不再计入
     const key = gateway.state.byDigest(digestOf(secretB))!;
     const rec = (id: string, ts: number) => ({ id, ts, model: 'claude-sonnet-4-5', input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 });
@@ -569,7 +584,7 @@ describe('gateway', () => {
     const day = (ts: number) => new Date(ts).toISOString().slice(0, 10);
     gateway.usage.records = (paths: string[]) => (paths.some((p) => key.projects.includes(p)) ? [rec('today', now), rec('earlier', now - 2 * 86_400_000)] : []);
     try {
-      const summary = gateway.manage({ op: 'usage.summary', days: 7, tz: 0 }) as { keys: Array<{ id: string; byDay: Array<{ date: string; requests: number; costCny: number }> }> };
+      const summary = (await gateway.manageAsync({ op: 'usage.summary', days: 7, tz: 0 })) as { keys: Array<{ id: string; byDay: Array<{ date: string; requests: number; costCny: number }> }> };
       const byDay = summary.keys.find((k) => k.id === key.id)!.byDay;
       expect(byDay).toHaveLength(7);
       expect(byDay[6]!.date).toBe(day(now));
@@ -598,7 +613,7 @@ describe('gateway', () => {
       expect(own.codex.byDay).toHaveLength(7);
       // Claude 的用量不含 Codex
       expect(own.totals.requests).toBe(0);
-      const summary = gateway.manage({ op: 'usage.summary', days: 7 }) as { keys: Array<{ id: string; codex: { totals: { requests: number } } }>; codex: { totals: { requests: number } } };
+      const summary = (await gateway.manageAsync({ op: 'usage.summary', days: 7 })) as { keys: Array<{ id: string; codex: { totals: { requests: number } } }>; codex: { totals: { requests: number } } };
       expect(summary.keys.find((k) => k.id === key.id)!.codex.totals.requests).toBe(2);
       expect(summary.keys.filter((k) => k.id !== key.id).every((k) => k.codex.totals.requests === 0)).toBe(true);
       expect(summary.codex.totals.requests).toBe(2);
@@ -1369,6 +1384,20 @@ describe('gateway', () => {
     expect((await get(secretA, png)).status).toBe(404);
   });
 
+  it('serves images an AI reply points to, only within the key\'s own conversation', async () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('x')]);
+    mkdirSync(join(cloudRootDir, 'tmp'), { recursive: true });
+    writeFileSync(join(cloudRootDir, 'tmp', '截图.png'), png);
+    const get = (secret: string, qs: string) => api(secret, 'GET', `/v1/sessions/${sessionA}/image?${qs}`);
+    const path = 'path=' + encodeURIComponent('/tmp/截图.png');
+    const first = await get(secretA, path);
+    expect(first).toMatchObject({ status: 200, body: { dataUrl: 'data:image/png;base64,' + png.toString('base64') } });
+    expect((await get(secretA, `${path}&known=${first.body.tag}`)).body).toEqual({ same: true, tag: first.body.tag });
+    expect((await get(secretB, path)).status).toBe(404);
+    expect((await get(secretA, 'path=/tmp/none.png')).status).toBe(404);
+    expect((await get(secretA, '')).status).toBe(404);
+  });
+
   it('replaces Claude history images with paths so a reload does not download them again', async () => {
     const me = (await (await fetch(base + '/v1/me', { headers: { authorization: 'Bearer ' + secretA } })).json()) as { keyId: string };
     const png = join(mkdtempSync(join(tmpdir(), 'cfgw-assets-')), 'up.png');
@@ -1498,7 +1527,7 @@ describe('gateway', () => {
       expect(history.messages[0]).toMatchObject({ kind: 'text', role: 'user', content: 'say hello' });
       expect(history.messages.at(-1)).toMatchObject({ kind: 'text', role: 'assistant', content: 'Done.' });
       expect(((await api(secretA, 'GET', '/v1/usage?days=7')).body.agy as { totals: { requests: number } }).totals.requests).toBe(1);
-      const summary = gateway.manage({ op: 'usage.summary', days: 7 }) as { keys: Array<{ id: string; agy: { totals: { requests: number } } }>; agy: { totals: { requests: number } } };
+      const summary = (await gateway.manageAsync({ op: 'usage.summary', days: 7 })) as { keys: Array<{ id: string; agy: { totals: { requests: number } } }>; agy: { totals: { requests: number } } };
       expect(summary.keys.find((k) => k.id === idA)!.agy.totals.requests).toBe(1);
       expect(summary.agy.totals.requests).toBe(1);
 

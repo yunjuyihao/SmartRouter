@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CpuTamer } from '../src/cputame.js';
+import { ScriptFinder } from '../src/procs.js';
 
 describe('CpuTamer', () => {
   let root: string;
@@ -26,7 +27,7 @@ describe('CpuTamer', () => {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'cf-tame-'));
     tids = [];
-    tamer = new CpuTamer(() => undefined, root, 99, '1001', (t) => void tids.push(t), () => now);
+    tamer = new CpuTamer(() => undefined, new ScriptFinder(root, 99, '1001'), (t) => void tids.push(t), () => now);
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 

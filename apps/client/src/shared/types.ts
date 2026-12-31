@@ -97,6 +97,8 @@ export interface UsageTotals {
 export interface UsageSummary {
   rate: number;
   days: number;
+  /** 网关第一次统计以前的对话记录还没完成时，进行到百分之几（0.50.0 起） */
+  indexing?: number;
   totals: UsageTotals;
   today: UsageTotals;
   last7: UsageTotals;
@@ -108,6 +110,8 @@ export interface UsageSummary {
   /** Antigravity 的用量（网关 0.35.0 起）：Gemini 模型按 Gemini API 价格、Claude 模型按 Claude API 价格折算（Gemini 从 0.36.0 起计价） */
   agy?: Omit<UsageSummary, 'codex' | 'agy'>;
 }
+
+export type ReplyImage = { dataUrl: string; tag: string } | { same: true; tag: string } | { missing: string };
 
 export interface Attachment {
   path: string;
@@ -279,6 +283,11 @@ export interface ClientApi {
     uploadBytes(name: string, type: string, data: Uint8Array): Promise<Attachment>;
     /** 聊天记录里图片的缩略图（data URL）；图片已清理或网关太旧时为 null */
     assetImage(path: string): Promise<string | null>;
+    /**
+     * AI 回复里用服务器路径写的图片。known 是已有那一份的标记，没变时只返回 same；
+     * 看不了时返回 missing（给用户看的原因）；网络问题抛错，可以重试。
+     */
+    replyImage(sessionId: string, path: string, known?: string): Promise<ReplyImage>;
     /** 用手机相机拍一张照片并上传（只有手机版提供）；取消时返回空数组 */
     capturePhoto?(onUpload?: (count: number) => void): Promise<Array<Attachment & { preview?: string }>>;
     /** 手机：从相册选图片（压缩后上传，带本地预览） */
@@ -339,4 +348,20 @@ export interface ClientApi {
     answer(answer: PermissionAnswer): void;
     onFrame(listener: (frame: Frame) => void): () => void;
   };
+}
+
+/** 向网关要 AI 回复里的一张图片（电脑、手机共用）。看不了时说明原因，网络问题照样抛错。 */
+export async function fetchReplyImage(get: (path: string) => Promise<unknown>, sessionId: string, path: string, known?: string): Promise<ReplyImage> {
+  try {
+    const r = (await get(`/v1/sessions/${encodeURIComponent(sessionId)}/image?path=${encodeURIComponent(path)}${known ? `&known=${encodeURIComponent(known)}` : ''}`)) as { dataUrl?: unknown; same?: unknown; tag?: unknown };
+    const tag = String(r?.tag ?? '');
+    if (r?.same === true) return { same: true, tag };
+    if (typeof r?.dataUrl === 'string' && r.dataUrl.startsWith('data:image/')) return { dataUrl: r.dataUrl, tag };
+    return { missing: '图片打不开' };
+  } catch (e) {
+    const { status, message } = e as { status?: number; message?: string };
+    if (status !== 404 && status !== 413) throw e;
+    // 0.49.0 之前的网关没有这个接口
+    return { missing: message === '接口不存在' ? '更新服务器的网关后才能显示' : (message ?? '图片已不在服务器上') };
+  }
 }

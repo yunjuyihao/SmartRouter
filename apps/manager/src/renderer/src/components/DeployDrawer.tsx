@@ -14,7 +14,7 @@ const STEPS = [
   { id: 'desktop', title: '安装虚拟桌面', desc: '安装 XFCE 与 xrdp，只能经 SSH 隧道访问。' },
   { id: 'chrome', title: '安装 Chrome', desc: '使用 Google 官方软件源安装浏览器。' },
   { id: 'input', title: '安装中文输入法', desc: '安装拼音输入法与中文字体。' },
-  { id: 'claude', title: '安装 Claude Code', desc: '安装官方原生程序（校验 SHA-256）、Git 和 tmux；所有项目默认上下文 300k 自动压缩、提示缓存 5 分钟。' },
+  { id: 'claude', title: '安装 Claude Code', desc: '安装官方原生程序（校验 SHA-256）、Git 和 tmux。' },
   { id: 'cloud', title: '安装 CloudCLI', desc: '安装 CloudCLI 网页界面与 python3-websocket，作为系统服务运行；自动创建网页账户（在维护模块查看）。' },
   {
     id: 'codex',

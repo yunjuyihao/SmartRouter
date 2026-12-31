@@ -111,6 +111,33 @@ CloudCLI 在运行中拒绝新消息，插话借助 Claude Code 的钩子送达�
 
 Claude 5 小时与本周额度由服务器上的 Claude Code `/usage` 读取（含重置时间）。`/usage` 会先显示上次缓存的数值并在后台刷新，所以查询脚本等刷新结束后再打开一次读取新数值；5 小时额度的重置时间若在 5 小时以后，说明是旧窗口，丢弃。1.6（网关 0.20.0）起**不再定时查询**：每次查询都要在服务器上启动一次 Claude Code，而且它会留下一条对话记录，CloudCLI 会把它当成一个项目（以前定时查询留下了几百个空项目）。现在只在管理端点"刷新 Claude 额度"时查一次：管理端经管理通道请网关查（`vps/gateway/gateway_quota.py`），网关在固定目录 `<状态目录>/usage-probe` 里运行查询脚本，查完约 3 秒后经 CloudCLI 的 `DELETE /api/projects/:id?force=true` 删掉这个项目（数据库记录与对话记录一并删除）。网关缓存最近一次结果，推送给所有在线客户端，客户端连上时也先推一次；客户端只读缓存，不会触发查询。管理端每 10 秒读网关状态时一并带回缓存，别处刷新过的数值会自动同步过来。没有网关的服务器，管理端直接运行查询脚本（临时目录）。查询失败时保留上次的数值但标记为过期；越过重置时间而还没拿到新数值时先按满额显示。管理通道另有 `quota.cleanupLegacy`，清理以前定时查询留下的 `/tmp/safe-code-usage-*` 项目。
 
+### 用量统计（`apps/gateway/src/tailindex.ts`、`usage.ts`）
+
+逐行读 `~/.claude/projects` 和 `~/.codex/sessions` 里的对话记录，按消息 ID 去重。每个文件读到哪里、读出了哪些用量，都追加写进状态目录的 `usage/claude.jsonl`、`usage/codex.jsonl`（位置和记录在同一行，偶尔整理），所以网关重启后接着读，不用重读全部记录；对话记录被裁剪或删除后用量仍然在。
+读取全部是异步的，在后台进行：正在写的文件每 5 秒看一次，整个目录每 15 秒过一遍；第一次统计最多占半个核，最近用过的对话先读，期间用量接口带 `indexing`（百分比）。查询用量时先把新内容读进来，最多等 4 秒。
+最近 15 分钟写过的文件一直保持打开：Claude Code 裁剪时是写好新文件再换名，旧文件里还没读到的部分靠打开着的句柄读完，再从头读新文件。用量记录保留 100 天。
+
+### Claude 的默认设置
+
+- 上下文到 300k 自动压缩、提示缓存 5 分钟：网关启动时补进工作用户的 `~/.claude/settings.json`（`claudedefaults.ts`），只补没有的项。
+- 压缩后裁剪对话记录：Claude Code 官方功能，只认启动时的环境变量 `CLAUDE_CODE_TRANSCRIPT_LOCAL_GC=1`，所以由网关安装器设在 CloudCLI 服务的 `service.d/claudefans-transcript-trim.conf` 里。安装器只登记一个等待服务 `claudefans-transcript-trim`：等网关第一次统计完用量（否则没统计到的会丢），再等到没有对话在运行、排队，CloudCLI 名下也没有别的程序（连续三次，每次隔 20 秒），才重启一次 CloudCLI，然后把自己删掉。AI 在后台长期开着程序时会一直等，等到 CloudCLI 下次因别的原因重启时生效。想关掉就把那个文件里的 `=1` 改成 `=0`，再 `systemctl daemon-reload` 并重启 CloudCLI。
+
+### 服务器资源保护（`procs.ts`、`cputame.ts`、`memguard.ts`、`install_gateway.py` 的 `limit_cpu`）
+
+AI 的脚本 = CloudCLI、网关两个服务名下的进程，除去 AI 程序、它们的上级和 ssh。
+
+- CPU 总量：两个服务同属 `claudefans.slice`，合计最多用全部核的 90%；CPU 不够分时这一组只占别人（ssh 等）的一半。换组要重启服务：CloudCLI 由上面的等待服务在空闲重启的那一刻才登记（`service.d/claudefans-cpu.conf`），因为提前登记会让 systemd 马上撤掉它原来的上限；在那之前两个服务仍是各自 75%。
+- CPU 优先级：每 4 秒看一遍，持续占 CPU 的脚本降到最低优先级。
+- 内存：每秒看一次整机内存。一个脚本（连同它启动的所有进程）超过整机内存的 50%，或者整机可用不到 10% 且它占 15% 以上时，结束占用最多的那个脚本。比例可在网关配置里用 `scriptMemoryPercent` 改，0 为关闭。同时把脚本的 `oom_score_adj` 设为 500，涨得太快来不及检查时，系统也先选脚本。AI 程序本身不设限制。
+
+### Codex 旧对话清理（`apps/gateway/src/codexcleanup.ts`）
+
+Codex 没有自动清理。网关每 6 小时检查一次，主对话和它的全部子代理都超过 30 天没写过时，用 `codex delete --force <ID>` 删除（会连历史数据库里的内容一起删），CloudCLI 刷新列表时自动去掉。用量没统计完时不删。天数可在网关配置里用 `codexKeepDays` 改，0 为不删。
+
+### 已归档的项目和对话（`apps/gateway/src/archivecleanup.ts`）
+
+客户端的"删除"在 CloudCLI 里只是归档。网关每小时看一次归档列表，满 3 天的彻底删除：Claude 删主记录、子代理记录、工具输出和 `file-history`，Codex 用 `codex delete`，agy 用 `agy conversations clean`，最后用 CloudCLI 的 `force=true` 接口去掉列表里的项。CloudCLI 不记归档时间，由网关把第一次看到归档的时刻记在状态目录的 `archived.json`；归档后又用过的从最后一次使用算起，恢复了的重新计。项目文件夹里的文件不动；用量没统计完时不删。天数可在网关配置里用 `archiveKeepDays` 改，0 为不删。
+
 ## 数据位置
 
 - 管理端：`%APPDATA%\SmartRouter Manager`（服务器登录信息用 Windows DPAPI 加密）；客户端：`%APPDATA%\SmartRouter Client`（Key 同样加密）。1.23 及以前软件名是中文，装过的电脑继续用原来的 `%APPDATA%\SmartRouter管理端`、`%APPDATA%\SmartRouter客户端`。改名前的 `claudefans` 目录在首次启动时自动复制过来，旧目录保留。

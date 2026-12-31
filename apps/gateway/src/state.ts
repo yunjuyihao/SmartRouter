@@ -19,6 +19,8 @@ export interface KeyRecord {
   host?: HostRecord;
   /** 已用额度归零的时间：用量统计只算这之后的记录（对话记录本身不删） */
   usageResetAt?: number;
+  /** 只把某一种对话的已用额度归零的时间（0.52.0 起）；和上面的取较晚的 */
+  usageResets?: Partial<Record<Provider, number>>;
   /** 能用的对话类型（0.31.0 起由管理端设置）；没有这一项 = 全都能用（以前签发的 Key） */
   providers?: Provider[];
 }
@@ -30,6 +32,11 @@ const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Cod
 /** 这把 Key 能用的对话类型。 */
 export function providersOf(key: Pick<KeyRecord, 'providers'>): Provider[] {
   return key.providers ? PROVIDERS.filter((p) => key.providers!.includes(p)) : [...PROVIDERS];
+}
+
+/** 这把 Key 某一种对话的用量从什么时候算起；没归零过返回 undefined。 */
+export function usageStart(key: Pick<KeyRecord, 'usageResetAt' | 'usageResets'>, provider: Provider): number | undefined {
+  return Math.max(key.usageResetAt ?? 0, key.usageResets?.[provider] ?? 0) || undefined;
 }
 
 /** 不允许时给出原因（客户端直接显示），允许时返回 undefined。 */
@@ -208,10 +215,12 @@ export class GatewayState {
     return { ...key };
   }
 
-  /** 已用额度归零：之后的用量统计从此刻算起。 */
-  resetUsage(id: string, now = Date.now()): KeyRecord {
+  /** 已用额度归零：之后的用量统计从此刻算起。provider：只归零这一种对话；不给就全部归零（0.52.0 以前的管理端）。 */
+  resetUsage(id: string, provider?: unknown, now = Date.now()): KeyRecord {
+    if (provider !== undefined && !PROVIDERS.includes(provider as Provider)) throw new Error('对话类型无效');
     const key = this.byId(id);
-    key.usageResetAt = now;
+    if (provider === undefined) key.usageResetAt = now;
+    else key.usageResets = { ...key.usageResets, [provider as Provider]: now };
     this.save();
     return { ...key };
   }

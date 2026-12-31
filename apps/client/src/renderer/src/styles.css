@@ -297,6 +297,11 @@ body {
 .bubble-attachments .ant-image { display: block; border-radius: 10px; overflow: hidden; cursor: zoom-in; }
 .bubble-attachments .ant-image .ant-image-img { width: auto; height: auto; max-width: 220px; max-height: 160px; display: block; }
 .bubble-attachments .thumb-loading { display: block; width: 120px; height: 90px; border-radius: 10px; background: var(--hover); animation: thumb-pulse 1.2s ease-in-out infinite; }
+/* AI 回复里的图片：没取到前先占个位置，点开看大图 */
+.msg-md img.reply-image { display: block; max-width: min(100%, 480px); max-height: 360px; width: auto; height: auto; margin: 8px 0; border-radius: 10px; cursor: zoom-in; }
+.msg-md img.reply-image:not([src]) { width: 160px; height: 110px; color: transparent; background: var(--hover); cursor: default; animation: thumb-pulse 1.2s ease-in-out infinite; }
+.reply-image-note { display: inline-block; max-width: 100%; margin: 4px 0; padding: 4px 10px; border: 0; border-radius: 10px; background: var(--hover); color: var(--text-2); font: inherit; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
+button.reply-image-note { cursor: pointer; }
 @keyframes thumb-pulse { 50% { opacity: 0.55; } }
 /* 侧栏额度 */
 /* 额度：每家一行，图标 + 两段（短名称、血条、剩余百分比） */

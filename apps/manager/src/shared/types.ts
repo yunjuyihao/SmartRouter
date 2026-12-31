@@ -179,11 +179,13 @@ export interface CloudLoginView {
 export interface GatewayUsageView {
   rate: number;
   days: number;
+  /** 网关第一次统计以前的对话记录还没完成时，进行到百分之几（0.50.0 起） */
+  indexing?: number;
   /** 顶层与每把 Key 的 totals 等字段只含 Claude；Codex 在 codex 里，Antigravity 在 agy 里 */
   totals: UsageTotals;
   today: UsageTotals;
   /** byDay：网关 0.23.0 起每把 Key 都有逐日数据（按天从早到晚，含没有用量的日子） */
-  keys: Array<{ id: string; note: string; revoked: boolean; usageResetAt?: number | null; totals: UsageTotals; today: UsageTotals; byDay?: Array<UsageTotals & { date: string }>; codex?: CodexUsageView; agy?: AgyUsageView }>;
+  keys: Array<{ id: string; note: string; revoked: boolean; usageResetAt?: number | null; /** 每种对话各自从什么时候算起（网关 0.52.0 起）；有这一项才能分别归零 */ usageResets?: Record<KeyProvider, number | null>; totals: UsageTotals; today: UsageTotals; byDay?: Array<UsageTotals & { date: string }>; codex?: CodexUsageView; agy?: AgyUsageView }>;
   byModel: Array<UsageTotals & { model: string; priced: boolean }>;
   unpricedModels: string[];
   codex?: CodexUsageView;
@@ -278,8 +280,8 @@ export interface ManagerApi {
     /** 返回改后的这把 Key */
     updateKey(id: string, keyId: string, patch: KeyPatch): Promise<GatewayKeyView>;
     deleteKey(id: string, keyId: string): Promise<unknown>;
-    /** 这把 Key 的已用额度归零 */
-    resetUsage(id: string, keyId: string): Promise<unknown>;
+    /** 这把 Key 的已用额度归零；provider：只归零这一种（网关 0.52.0 起，旧网关会忽略它、全部归零） */
+    resetUsage(id: string, keyId: string, provider?: KeyProvider): Promise<unknown>;
     /** 把本机保存的完整 Key 复制到剪贴板 */
     copyKey(id: string, keyId: string): Promise<void>;
     projects(id: string): Promise<CloudProjectView[]>;

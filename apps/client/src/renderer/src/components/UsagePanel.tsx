@@ -39,6 +39,7 @@ export function UsagePanel({ open, onClose }: { open: boolean; onClose(): void }
       {tabs.length > 1 && (
         <Segmented block style={{ marginBottom: 16 }} value={which} onChange={(v) => setWhich(v as 'claude' | 'codex' | 'agy')} options={tabs} />
       )}
+      {data?.indexing !== undefined && <Alert type="info" showIcon style={{ marginBottom: 16 }} message={`服务器正在统计以前的用量（${data.indexing}%），下面的数字会偏少，过几分钟再看`} />}
       {data && view && (
         <>
           <div className="usage-cards">

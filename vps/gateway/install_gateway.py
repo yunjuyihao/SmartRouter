@@ -10,6 +10,9 @@
 0.18.0 起网关监听 443（HTTPS）和 80（Let's Encrypt 验证 + 跳转），证书由网关自己向 Let's Encrypt 申请并自动续期；
 以普通用户运行，由 systemd 授予绑定这两个低端口的权限。
 
+0.50.0 起还负责打开 Claude Code 的“压缩后裁剪对话记录”（见 enable_transcript_trim），等服务器空闲时自动生效。
+0.51.0 起 CloudCLI 和网关共用一个 CPU 上限（见 limit_cpu）。
+
 步骤：校验 → 安装程序（保留上一版用于回滚）→ 写配置 → 停掉旧的手动运行实例 → 写 systemd 单元并重启 →
 健康检查（失败则回滚）→ 放行防火墙端口 → 等待证书申请完成。
 已有的 Key、项目归属全部保留。输出最后一行：CF_RESULT:<json> 或 CF_ERROR:<json>。
@@ -37,6 +40,9 @@ CLOUDCLI_UNITS = ['claudefans-cloudcli', 'safe-code-cloudcli']
 CLOUDCLI_UNIT = Path('/etc/systemd/system/safe-code-cloudcli.service')
 # systemctl set-property 写的设置文件，优先级高于服务单元
 CONTROL_DIR = Path('/etc/systemd/system.control')
+# CloudCLI 和网关同属这一组，共用一个 CPU 上限
+SLICE = 'claudefans.slice'
+CPU_PERCENT = 90
 
 
 class InstallError(Exception):
@@ -209,6 +215,7 @@ def unit_text(user, home, node, config):
         '',
         '[Service]',
         'Type=simple',
+        'Slice=' + SLICE,
         'User=' + user,
         'WorkingDirectory=' + home,
         'Environment=HOME=' + home,
@@ -273,24 +280,203 @@ def relax_memory_limits():
             log('%s 手动设置的内存上限未能移除（%s）。' % (unit, e))
 
 
-def limit_cpu(unit_name):
-    """网关 0.44.0 起：限制 CloudCLI 和网关（AI 及其脚本都在这两个服务里）的 CPU，AI 跑重活时 SSH 仍能登录。
+def in_slice(unit):
+    group = run(['systemctl', 'show', unit, '-p', 'ControlGroup', '--value'], check=False).stdout.strip()
+    return group.startswith('/' + SLICE + '/')
 
-    - CPUQuota：各自最多用全部核的 75%；
-    - CPUWeight：CPU 不够分时 CloudCLI 只占默认服务（ssh 等）的一半。
-    set-property 立即作用于正在运行的服务，不重启、不中断对话；设置单独存放，重新安装 CloudCLI 不会丢。
+
+def slice_text():
+    return '\n'.join([
+        '[Unit]',
+        'Description=claudefans: CloudCLI and gateway (shared CPU limit)',
+        '',
+        '[Slice]',
+        'CPUQuota=%d%%' % ((os.cpu_count() or 1) * CPU_PERCENT),
+        'CPUWeight=50',
+        '',
+    ])
+
+
+def limit_cpu(unit_name):
+    """限制 CloudCLI 和网关（AI 及其脚本都在这两个服务里）的 CPU，AI 跑重活时 SSH 仍能登录。
+
+    0.51.0 起两个服务归到同一组（claudefans.slice），加起来最多用全部核的 90%；CPU 不够分时这一组只占别人（ssh 等）的一半，
+    组内 CloudCLI 只占网关的一半。以前是各自最多 75%，同时跑满仍会占满整台机器。
+    服务要重启才会换组：网关安装时本来就重启；CloudCLI 等空闲时重启（见 enable_transcript_trim），在那之前仍是各自 75%。
     """
-    quota = 'CPUQuota=%d%%' % ((os.cpu_count() or 1) * 75)
-    for unit, extra in ((unit_name, ['CPUWeight=50']), ('claudefans-gateway', [])):
-        try:
-            r = run(['systemctl', 'set-property', unit, quota] + extra, check=False)
-            error = r.stderr.strip() if r.returncode else ''
-        except (OSError, subprocess.SubprocessError) as e:
-            error = str(e)
-        if error:
-            log('%s 的 CPU 上限未能设置（%s），不影响网关安装。' % (unit, error))
+    try:
+        moved = {unit: in_slice(unit) for unit in (unit_name, 'claudefans-gateway')}
+        alone = 'CPUQuota=%d%%' % ((os.cpu_count() or 1) * 75)
+        for unit, extra in ((unit_name, ['CPUWeight=50']), ('claudefans-gateway', [])):
+            run(['systemctl', 'set-property', unit, 'CPUQuota=' if all(moved.values()) else alone] + extra)
+        if all(moved.values()):
+            log('CloudCLI 和网关加起来最多使用全部 CPU 的 %d%%。' % CPU_PERCENT)
         else:
-            log('%s 最多使用全部 CPU 的 75%%。' % unit)
+            log('CPU 上限已设置；等空闲时重启 CloudCLI 后，它和网关加起来最多使用全部 CPU 的 %d%%。' % CPU_PERCENT)
+    except (InstallError, OSError, subprocess.SubprocessError) as e:
+        log('CPU 上限未能设置（%s），不影响网关安装。' % e)
+
+
+TRIM_ENV = 'CLAUDE_CODE_TRANSCRIPT_LOCAL_GC'
+TRIM_SERVICE = 'claudefans-transcript-trim'
+TRIM_SCRIPT = INSTALL_DIR / 'transcript_trim.py'
+
+# 由 systemd 以 root 运行，办完就把自己删掉。单独成一个服务：管理端断开、服务器重启都不影响它继续等。
+TRIM_WAITER = r"""# claudefans：等网关把以前的用量统计完，再打开 Claude Code 的对话记录裁剪；等服务器空闲时重启一次 CloudCLI，
+# 使裁剪和共用的 CPU 上限生效。
+import json
+import os
+import pwd
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+NAME, UNIT, SERVICE, SLICE = '__ENV__', '__UNIT__', '__SERVICE__', '__SLICE__'
+MANIFEST = Path('__MANIFEST__')
+DROPIN = Path('/etc/systemd/system') / (UNIT + '.service.d') / 'claudefans-transcript-trim.conf'
+CPU_DROPIN = DROPIN.with_name('claudefans-cpu.conf')
+POLL = 20
+
+
+def run(args):
+    return subprocess.run(args, capture_output=True, text=True, timeout=120)
+
+
+def gateway_status():
+    m = json.loads(MANIFEST.read_text())
+    home = pwd.getpwnam(m['user']).pw_dir
+    p = run(['runuser', '-u', m['user'], '--', 'env', '-i', 'HOME=' + home, 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8',
+             m['node'], m['bundle'], 'admin', '--config', m['config'], '{"op":"status"}'])
+    return json.loads(p.stdout.strip().splitlines()[-1])['value']
+
+
+def main_pid():
+    return run(['systemctl', 'show', UNIT, '-p', 'MainPID', '--value']).stdout.strip()
+
+
+def control_group():
+    return run(['systemctl', 'show', UNIT, '-p', 'ControlGroup', '--value']).stdout.strip()
+
+
+def in_effect():
+    # 只要服务是带着这些设置启动的就算办完，不管是谁重启的；写了 =0 是有人特意关掉的
+    pid = main_pid()
+    if pid in ('', '0') or not control_group().startswith('/' + SLICE + '/'):
+        return False
+    return any(x.startswith(NAME.encode() + b'=') for x in Path('/proc', pid, 'environ').read_bytes().split(b'\0'))
+
+
+def leftovers():
+    # CloudCLI 名下除它自己以外还在运行的程序：正在跑的 AI，或者 AI 在后台启动的服务。重启 CloudCLI 会把它们一起结束
+    group = control_group()
+    if not group:
+        return True
+    root = Path('/sys/fs/cgroup') / group.lstrip('/')
+    if not (root / 'cgroup.procs').is_file():
+        root = Path('/sys/fs/cgroup/systemd') / group.lstrip('/')
+    main = main_pid()
+    for procs in [root / 'cgroup.procs'] + list(root.glob('**/cgroup.procs')):
+        for pid in procs.read_text().split():
+            if pid == main:
+                continue
+            try:
+                command = Path('/proc', pid, 'cmdline').read_bytes().replace(b'\0', b' ').strip()
+            except OSError:
+                continue
+            # 复用的 SSH 连接会在后台多留几分钟，断了会自动重连
+            if command.startswith(b'ssh: ') and b'[mux]' in command:
+                continue
+            if command:
+                return True
+    return False
+
+
+def idle(status):
+    return not (status.get('active') or status.get('queued') or status.get('background')) and not leftovers()
+
+
+def finish(message):
+    print(message, flush=True)
+    run(['systemctl', 'disable', SERVICE])
+    Path('/etc/systemd/system', SERVICE + '.service').unlink(missing_ok=True)
+    Path(__file__).unlink(missing_ok=True)
+    run(['systemctl', 'daemon-reload'])
+    sys.exit(0)
+
+
+quiet = 0
+restarted = False
+while True:
+    try:
+        if in_effect():
+            # 已经归到共用上限的组里，去掉以前单独的上限
+            for unit in (UNIT, 'claudefans-gateway'):
+                run(['systemctl', 'set-property', unit, 'CPUQuota='])
+            finish('对话记录裁剪和共用的 CPU 上限已生效。')
+        if restarted and main_pid() not in ('', '0'):
+            # 已经为它重启过一次，不再反复重启
+            finish('CloudCLI 已重启，但设置没有全部生效。')
+        status = gateway_status()
+        # 先统计完再裁剪，否则还没统计到的旧用量会随着裁剪丢掉
+        if status.get('usageReady') is True:
+            if not DROPIN.exists():
+                DROPIN.parent.mkdir(parents=True, exist_ok=True)
+                DROPIN.write_text('[Service]\nEnvironment=' + NAME + '=1\n')
+                os.chmod(DROPIN, 0o644)
+                run(['systemctl', 'daemon-reload'])
+                print('已设置，等服务器空闲时重启 CloudCLI 生效。', flush=True)
+            quiet = quiet + 1 if idle(status) else 0
+            if quiet >= 3:
+                quiet = 0
+                print('服务器空闲，重启 CloudCLI。', flush=True)
+                # 到这时才登记换组：提前登记的话，systemd 会马上撤掉它在原来那组的 CPU 上限，而新的要重启后才有
+                CPU_DROPIN.write_text('[Service]\nSlice=' + SLICE + '\n')
+                os.chmod(CPU_DROPIN, 0o644)
+                run(['systemctl', 'daemon-reload'])
+                run(['systemctl', 'restart', UNIT])
+                restarted = True
+    except Exception as error:
+        quiet = 0
+        print('稍后再试：%s: %s' % (type(error).__name__, error), flush=True)
+    time.sleep(POLL)
+"""
+
+
+def enable_transcript_trim(unit_name):
+    """网关 0.50.0 起：默认打开 Claude Code 官方的对话记录裁剪。
+
+    Claude Code 每次压缩上下文后，对话记录里压缩点以前的内容已经用不到，但一直留在文件里，长对话能涨到几百 MB。
+    打开后，压缩完就把这部分删掉（文件超过 5 MB 才动）。这个开关只认启动 Claude 时的环境变量，所以设在 CloudCLI 服务上。
+
+    用单独的设置文件（service.d），不改 CloudCLI 的服务单元：重新安装 CloudCLI 不会丢，也不会因文字不同而重启。
+    想关掉：把 /etc/systemd/system/<CloudCLI 服务>.service.d/claudefans-transcript-trim.conf 里的 =1 改成 =0，
+    再 daemon-reload 并重启 CloudCLI；以后更新网关不会改回来。
+    """
+    try:
+        script = TRIM_WAITER.replace('__ENV__', TRIM_ENV).replace('__UNIT__', unit_name).replace('__SERVICE__', TRIM_SERVICE).replace('__SLICE__', SLICE).replace('__MANIFEST__', str(MANIFEST))
+        atomic_write(TRIM_SCRIPT, script, 0o644)
+        atomic_write(Path('/etc/systemd/system') / (TRIM_SERVICE + '.service'), '\n'.join([
+            '[Unit]',
+            'Description=claudefans: restart CloudCLI once when idle to apply settings',
+            'After=claudefans-gateway.service',
+            '',
+            '[Service]',
+            'ExecStart=/usr/bin/python3 -I ' + str(TRIM_SCRIPT),
+            'Restart=on-failure',
+            'RestartSec=60',
+            'Nice=10',
+            '',
+            '[Install]',
+            'WantedBy=multi-user.target',
+            '',
+        ]), 0o644)
+        run(['systemctl', 'daemon-reload'])
+        run(['systemctl', 'enable', TRIM_SERVICE])
+        run(['systemctl', 'restart', TRIM_SERVICE])
+        log('Claude 对话记录裁剪：网关先在后台统计以前的用量，之后等服务器空闲时重启一次 CloudCLI 自动生效，不会打断正在进行的对话。')
+    except (InstallError, OSError, subprocess.SubprocessError) as e:
+        log('Claude 对话记录裁剪未能设置（%s），不影响网关使用。' % e)
 
 
 def stop_legacy(user):
@@ -370,6 +556,7 @@ def install(options):
     # 4. systemd 接管（随同这次 daemon-reload 放宽 CloudCLI 的内存设置，不重启 CloudCLI）
     stop_legacy(user)
     relax_memory_limits()
+    atomic_write(Path('/etc/systemd/system') / SLICE, slice_text(), 0o644)
     atomic_write(UNIT, unit_text(user, home, node, config_path), 0o644)
     run(['systemctl', 'daemon-reload'])
     run(['systemctl', 'enable', 'claudefans-gateway'], check=False)
@@ -391,6 +578,7 @@ def install(options):
                 'config': str(config_path), 'port': port, 'origin': config['publicOrigin'], 'installedAt': int(time.time())}
     atomic_write(MANIFEST, json.dumps(manifest, indent=2), 0o644)
     bundle.unlink(missing_ok=True)
+    enable_transcript_trim(unit_name)
 
     # 5. 证书：首次安装或证书到期时，网关要向 Let's Encrypt 申请（通常十几秒）
     log('正在向 Let\'s Encrypt 申请证书（需要服务商安全组放行 TCP 80 和 443）…')

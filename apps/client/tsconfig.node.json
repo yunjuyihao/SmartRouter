@@ -6,5 +6,6 @@
     "baseUrl": ".",
     "paths": { "@shared/*": ["src/shared/*"] }
   },
-  "include": ["electron.vite.config.ts", "src/main", "src/preload", "src/shared", "test"]
+  "include": ["electron.vite.config.ts", "src/main", "src/preload", "src/shared", "test"],
+  "exclude": ["test/renderer"]
 }

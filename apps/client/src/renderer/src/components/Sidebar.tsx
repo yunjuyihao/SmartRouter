@@ -218,7 +218,7 @@ export function Sidebar({ conn, projects, listVersion, active, onOpen, onRefresh
       onClick: () =>
         modal.confirm({
           title: `删除项目“${p.displayName}”？`,
-          content: '项目会从列表中移除（在 CloudCLI 中归档）。服务器和你电脑上的文件、已有的对话记录都不会被删除。',
+          content: '项目会从列表中移除，里面的对话记录 3 天后从服务器上彻底删除，无法恢复。服务器和你电脑上的项目文件不会被删除。',
           okText: '删除',
           okButtonProps: { danger: true },
           onOk: () =>
@@ -239,7 +239,7 @@ export function Sidebar({ conn, projects, listVersion, active, onOpen, onRefresh
       onClick: () =>
         modal.confirm({
           title: '删除这个对话？',
-          content: '对话会从列表中移除（在 CloudCLI 中归档），对话记录仍保留在服务器上。',
+          content: '对话会从列表中移除，对话记录 3 天后从服务器上彻底删除，无法恢复。',
           okText: '删除',
           okButtonProps: { danger: true },
           onOk: () =>

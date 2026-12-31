@@ -4,7 +4,9 @@ import hljs from 'highlight.js';
 import katex from 'katex';
 import markdownit from 'markdown-it';
 import texmath from 'markdown-it-texmath';
-import { memo, useCallback, useMemo, useRef } from 'react';
+import { Image } from 'antd';
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ReplyImageSession, decodePath, isServerPath, quoteImagePaths, showReplyImages } from './replyImages';
 import { splitStreamText } from './streamText';
 
 // html:false —— 模型输出里的 HTML 一律按文本显示，不会被执行。
@@ -39,6 +41,15 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   return defaultLink(tokens, idx, options, env, self);
 };
 
+// AI 用服务器路径写的图片：先留个位置，显示时再向网关要（见 replyImages.ts）
+const defaultImage = md.renderer.rules.image!;
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const src = tokens[idx]!.attrGet('src') ?? '';
+  if (!isServerPath(src)) return defaultImage(tokens, idx, options, env, self);
+  const alt = md.utils.escapeHtml(self.renderInlineAsText(tokens[idx]!.children ?? [], options, env));
+  return `<img class="reply-image" data-path="${md.utils.escapeHtml(decodePath(src))}" alt="${alt}">`;
+};
+
 // 预处理：将 \[...\] 内的换行合并为单行，防止 breaks:true 插入 <br> 破坏解析
 function preprocess(content: string): string {
   let result = content;
@@ -55,6 +66,7 @@ function preprocess(content: string): string {
   });
   // 第二步：把 \[...\] 替换成 $$...$$（避免 markdown 转义）
   result = result.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner: string) => '$$' + inner.replace(/\n/g, ' ') + '$$');
+  result = quoteImagePaths(result);
   // 第三步：还原代码块
   result = result.replace(/___CODEBLOCK(\d+)___/g, (_, i: string) => codeBlocks[parseInt(i)] ?? '');
   result = result.replace(/___INLINE(\d+)___/g, (_, i: string) => inlineCodes[parseInt(i)] ?? '');
@@ -95,8 +107,13 @@ export function renderRich(content: string): string {
 function MessageContentImpl({ content, copyable = false, className }: { content: string; copyable?: boolean; className?: string }) {
   const html = renderRich(content);
   const ref = useRef<HTMLDivElement>(null);
+  const session = useContext(ReplyImageSession);
+  /** 点开看大图 */
+  const [zoom, setZoom] = useState<string>();
+  useLayoutEffect(() => (ref.current && session ? showReplyImages(ref.current, session) : undefined), [html, session]);
   const onClick = useCallback((e: React.MouseEvent) => {
     if (!(e.target instanceof Element) || e.button !== 0) return;
+    if (e.target instanceof HTMLImageElement && e.target.classList.contains('reply-image') && e.target.src) return setZoom(e.target.src);
     const button = e.target.closest<HTMLButtonElement>('.code-copy-btn');
     if (!button) return;
     const code = button.closest('.code-block-wrapper')?.querySelector('pre code') ?? button.closest('.code-block-wrapper')?.querySelector('pre');
@@ -108,7 +125,14 @@ function MessageContentImpl({ content, copyable = false, className }: { content:
       }, 1500);
     });
   }, []);
-  return <div className={`msg-md${className ? ' ' + className : ''}`} data-chat-copy={copyable ? 'true' : undefined} ref={ref} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+  const body = <div className={`msg-md${className ? ' ' + className : ''}`} data-chat-copy={copyable ? 'true' : undefined} ref={ref} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+  if (!zoom) return body;
+  return (
+    <>
+      {body}
+      <Image.PreviewGroup items={[zoom]} preview={{ open: true, onOpenChange: (open) => !open && setZoom(undefined) }} />
+    </>
+  );
 }
 
 export const MessageContent = memo(MessageContentImpl);

@@ -1,7 +1,7 @@
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { CLAUDE_SEARCH_NANOS, CODEX_IMAGE_NANOS, CODEX_SEARCH_NANOS, modelKey, openAiModelKey, priceAgyNanos, priceNanos, priceOpenAiNanos, type Tokens } from './pricing.js';
+import { TailIndex, type TailFile } from './tailindex.js';
 
 export interface UsageRecord extends Tokens {
   /** API 消息 ID：同一条回复在记录里会写多行，按它去重 */
@@ -19,15 +19,6 @@ export const CODEX_IMAGE_MODEL = '图片生成';
 export const CODEX_SEARCH_MODEL = '联网搜索';
 /** Claude 用量里 WebSearch 的名称（和 Codex 的分开统计，不会混在一起） */
 export const CLAUDE_SEARCH_MODEL = '联网搜索';
-
-interface FileCache {
-  mtimeMs: number;
-  /** 已解析到的字节位置（总在换行符之后） */
-  offset: number;
-  records: Map<string, UsageRecord>;
-  /** 记录里的工作目录（第一条带 cwd 的行） */
-  cwd: string | null;
-}
 
 /** 一行记录里的工作目录；不是合法 JSON 或没有 cwd 时为空 */
 function lineCwd(line: string): string | null {
@@ -99,85 +90,43 @@ function parseSearch(d: { timestamp?: string; message?: { content?: unknown }; t
   };
 }
 
-/**
- * 从 ~/.claude/projects 下的对话记录统计用量。记录文件只追加，
- * 因此按文件缓存已读位置，之后只读取新增部分。
- */
-export class UsageIndex {
-  private readonly files = new Map<string, FileCache>();
+/** 目录名编码后超过这么长时，Claude Code 只留前 200 个字符，后面接一段哈希 */
+const MAX_DIR_NAME = 200;
 
-  constructor(private readonly root = join(homedir(), '.claude', 'projects')) {}
-
-  private jsonlFiles(dir: string, depth = 0): string[] {
-    if (depth > 3 || !existsSync(dir)) return [];
-    const out: string[] = [];
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const p = join(dir, entry.name);
-      if (entry.isDirectory()) out.push(...this.jsonlFiles(p, depth + 1));
-      else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(p);
-    }
-    return out;
+/** 从 ~/.claude/projects 下的对话记录统计用量。 */
+export class UsageIndex extends TailIndex<TailFile> {
+  constructor(root = join(homedir(), '.claude', 'projects'), store?: string, log?: (message: string) => void) {
+    super(root, 4, store, log);
   }
 
-  private refresh(file: string): FileCache {
-    const st = statSync(file);
-    let cache = this.files.get(file);
-    if (cache && cache.mtimeMs === st.mtimeMs && cache.offset >= st.size) return cache;
-    if (!cache || st.size < cache.offset) cache = { mtimeMs: 0, offset: 0, records: new Map(), cwd: null }; // 文件被截断：重新读
-    const fd = openSync(file, 'r');
-    try {
-      const chunk = Buffer.alloc(1 << 20);
-      let carry = '';
-      let pos = cache.offset;
-      let consumed = cache.offset;
-      for (;;) {
-        const n = readSync(fd, chunk, 0, chunk.length, pos);
-        if (n <= 0) break;
-        pos += n;
-        const text = carry + chunk.subarray(0, n).toString('utf8');
-        const lines = text.split('\n');
-        carry = lines.pop() ?? '';
-        consumed = pos - Buffer.byteLength(carry);
-        for (const line of lines) {
-          if (cache.cwd === null && line.includes('"cwd"')) cache.cwd = lineCwd(line);
-          const r = parseLine(line);
-          if (r) cache.records.set(r.id, r); // 同一消息保留最后一行（用量最终值）
-        }
-      }
-      cache.offset = consumed;
-      cache.mtimeMs = st.mtimeMs;
-    } finally {
-      closeSync(fd);
-    }
-    this.files.set(file, cache);
-    return cache;
+  protected create(base: TailFile) {
+    return base;
   }
 
+  protected parse(f: TailFile, line: Buffer) {
+    if (f.cwd === null && line.includes('"cwd"')) f.cwd = lineCwd(line.toString('utf8'));
+    // 先在原始字节里找关键字，绝大多数行（工具输出、图片）不用解码
+    if (!line.includes('"searchCount"') && !(line.includes('"usage"') && line.includes('"assistant"'))) return;
+    const r = parseLine(line.toString('utf8'));
+    if (r) this.put(f, r);
+  }
+
+  /** 这些项目的用量（已经读进来的部分；要最新的先 refresh）。 */
   records(projectPaths: string[]): UsageRecord[] {
     const out = new Map<string, UsageRecord>();
-    /** within：只算工作目录在这个路径（或其子目录）下的记录文件 */
-    const take = (file: string, within?: string) => {
-      try {
-        const cache = this.refresh(file);
-        if (within !== undefined && !(cache.cwd !== null && (cache.cwd === within || cache.cwd.startsWith(within + '/')))) return;
-        for (const r of cache.records.values()) out.set(r.id, r);
-      } catch {
-        /* 单个文件读失败不影响其他 */
-      }
-    };
-    let dirs: string[] | undefined;
-    for (const path of projectPaths) {
+    const projects = projectPaths.map((path) => {
       const base = path.replace(/\/+$/, '') || path;
       const encoded = encodeProjectDir(base);
-      for (const file of this.jsonlFiles(join(this.root, encoded))) take(file);
+      return { base, encoded, prefix: encoded.slice(0, MAX_DIR_NAME) + '-' };
+    });
+    for (const f of this.files.values()) {
+      const slash = f.name.indexOf('/');
+      if (slash < 0) continue;
+      const dir = f.name.slice(0, slash);
       // 在项目子目录里启动的 Claude（比如 Codex 在子目录里调用 claude -p）记在"项目路径-子目录"对应的目录下。
       // 目录名编码有歧义（/ 和 - 都变成 -，/w/p-other 也是这个前缀），按记录里的工作目录确认确实在项目里
-      try {
-        dirs ??= readdirSync(this.root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-      } catch {
-        dirs = [];
-      }
-      for (const name of dirs) if (name.startsWith(encoded + '-')) for (const file of this.jsonlFiles(join(this.root, name))) take(file, base);
+      const mine = projects.some(({ base, encoded, prefix }) => dir === encoded || (dir.startsWith(prefix) && f.cwd !== null && (f.cwd === base || f.cwd.startsWith(base + '/'))));
+      if (mine) for (const r of f.records.values()) out.set(r.id, r);
     }
     return [...out.values()];
   }
@@ -187,23 +136,18 @@ export class UsageIndex {
  * Codex 的用量：~/.codex/sessions/年/月/日/rollout-*.jsonl，每个文件是一段对话（含子代理），
  * 第一行 session_meta 记着工作目录（CloudCLI 用项目路径启动 Codex），之后每次请求写一行 token_usage_record
  * （按 response_id 去重）；更早的版本只有 token_count 事件，取其中的 last_token_usage、按累计值去重。
- * 文件只追加，和 Claude 一样按文件缓存已读位置。
  */
-interface CodexFileCache {
-  mtimeMs: number;
-  offset: number;
-  cwd: string | null;
+interface CodexFile extends TailFile {
   model: string;
-  /** token_usage_record */
-  records: Map<string, UsageRecord>;
-  /** 旧版本的 token_count（文件里没有 token_usage_record 时才用） */
-  counts: Map<string, UsageRecord>;
-  /** 按次计费的工具调用：图片生成、联网搜索 */
-  extras: Map<string, UsageRecord>;
+  /** 有没有 token_usage_record：有的话不看旧版本的 token_count */
+  exact: boolean;
   lastTotal: number;
   /** 最新一次请求占用的上下文（last_token_usage）与模型上下文窗口 */
   context: { used: number; total: number } | null;
 }
+
+/** 旧版本的 token_count 记下的用量，ID 以它开头（文件里没有 token_usage_record 时才用） */
+const COUNT = 'codex-count:';
 
 type CodexUsage = { input_tokens?: unknown; cached_input_tokens?: unknown; cache_write_input_tokens?: unknown; output_tokens?: unknown; total_tokens?: unknown };
 
@@ -214,28 +158,39 @@ function codexTokens(u: CodexUsage): Tokens {
   return { input: Math.max(0, num(u.input_tokens) - cacheRead - cacheWrite), output: num(u.output_tokens), cacheRead, cacheWrite, cacheWrite1h: 0 };
 }
 
-export class CodexUsageIndex {
-  private readonly files = new Map<string, CodexFileCache>();
-
-  constructor(private readonly root = join(homedir(), '.codex', 'sessions')) {}
-
-  private jsonlFiles(dir: string, depth = 0): string[] {
-    if (depth > 4 || !existsSync(dir)) return [];
-    const out: string[] = [];
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const p = join(dir, entry.name);
-      if (entry.isDirectory()) out.push(...this.jsonlFiles(p, depth + 1));
-      else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(p);
-    }
-    return out;
+export class CodexUsageIndex extends TailIndex<CodexFile> {
+  constructor(root = join(homedir(), '.codex', 'sessions'), store?: string, log?: (message: string) => void) {
+    super(root, 4, store, log);
   }
 
-  private parse(cache: CodexFileCache, file: string, line: string) {
-    const tool = line.includes('"item_completed"') && (line.includes('"image_gen.generation"') || line.includes('"web.search"'));
-    if (!tool && !line.includes('"session_meta"') && !line.includes('"turn_context"') && !line.includes('token_')) return;
+  protected create(base: TailFile): CodexFile {
+    return { ...base, model: 'codex', exact: false, lastTotal: 0, context: null };
+  }
+
+  protected override provider() {
+    return 'codex' as const;
+  }
+
+  protected override restart(f: CodexFile) {
+    Object.assign(f, { model: 'codex', lastTotal: 0 });
+  }
+
+  protected override extra(f: CodexFile) {
+    return [f.model, f.exact ? 1 : 0, f.lastTotal, f.context?.used ?? 0, f.context?.total ?? 0];
+  }
+
+  protected override restore(f: CodexFile, extra: unknown) {
+    const [model, exact, lastTotal, used, total] = extra as [string, number, number, number, number];
+    Object.assign(f, { model, exact: exact === 1, lastTotal, context: used ? { used, total } : null });
+  }
+
+  protected parse(cache: CodexFile, raw: Buffer) {
+    const file = cache.name;
+    const tool = raw.includes('"item_completed"') && (raw.includes('"image_gen.generation"') || raw.includes('"web.search"'));
+    if (!tool && !raw.includes('"session_meta"') && !raw.includes('"turn_context"') && !raw.includes('"token_')) return;
     let d: { timestamp?: string; type?: string; payload?: Record<string, unknown> };
     try {
-      d = JSON.parse(line);
+      d = JSON.parse(raw.toString('utf8'));
     } catch {
       return;
     }
@@ -250,7 +205,8 @@ export class CodexUsageIndex {
       const usage = p.usage as CodexUsage | undefined;
       if (!usage || typeof usage !== 'object') return;
       const id = typeof p.response_id === 'string' && p.response_id ? p.response_id : `${file}:${ts}`;
-      cache.records.set('codex:' + id, { id: 'codex:' + id, ts, model: cache.model, provider: 'codex', ...codexTokens(usage) });
+      cache.exact = true;
+      this.put(cache, { id: 'codex:' + id, ts, model: cache.model, provider: 'codex', ...codexTokens(usage) });
     } else if (d.type === 'event_msg' && p.type === 'item_completed') {
       // 图片生成和联网搜索是 Codex 的扩展工具，记录里没有 token 数，按次计费
       const it = p.item as { type?: unknown; kind?: unknown; id?: unknown; status?: unknown; failure?: unknown; generationId?: unknown } | undefined;
@@ -260,11 +216,11 @@ export class CodexUsageIndex {
       if (it.kind === 'image_gen.generation') {
         if (it.status !== 'completed' || it.failure) return;
         const id = 'codex-image:' + ref(it.generationId ?? it.id);
-        cache.extras.set(id, { id, ts, model: CODEX_IMAGE_MODEL, provider: 'codex', fixedNanos: CODEX_IMAGE_NANOS, ...zero });
+        this.put(cache, { id, ts, model: CODEX_IMAGE_MODEL, provider: 'codex', fixedNanos: CODEX_IMAGE_NANOS, ...zero });
       } else if (it.kind === 'web.search') {
         if (it.status !== undefined && it.status !== 'completed') return;
         const id = 'codex-search:' + ref(it.id);
-        cache.extras.set(id, { id, ts, model: CODEX_SEARCH_MODEL, provider: 'codex', fixedNanos: CODEX_SEARCH_NANOS, ...zero });
+        this.put(cache, { id, ts, model: CODEX_SEARCH_MODEL, provider: 'codex', fixedNanos: CODEX_SEARCH_NANOS, ...zero });
       }
     } else if (d.type === 'event_msg' && p.type === 'token_count') {
       const info = p.info as { total_token_usage?: CodexUsage; last_token_usage?: CodexUsage; model_context_window?: unknown } | null | undefined;
@@ -278,83 +234,45 @@ export class CodexUsageIndex {
       // 同一次请求的 token_count 可能写多遍：累计值没变就是重复
       if (!info?.last_token_usage || total <= cache.lastTotal) return;
       cache.lastTotal = total;
-      const id = `codex:${file}:${total}`;
-      cache.counts.set(id, { id, ts, model: cache.model, provider: 'codex', ...codexTokens(info.last_token_usage) });
+      if (cache.exact) return;
+      const id = `${COUNT}${file}:${total}`;
+      this.put(cache, { id, ts, model: cache.model, provider: 'codex', ...codexTokens(info.last_token_usage) });
     }
   }
-
-  private refresh(file: string): CodexFileCache {
-    const st = statSync(file);
-    let cache = this.files.get(file);
-    if (cache && cache.mtimeMs === st.mtimeMs && cache.offset >= st.size) return cache;
-    if (!cache || st.size < cache.offset) cache = { mtimeMs: 0, offset: 0, cwd: null, model: 'codex', records: new Map(), counts: new Map(), extras: new Map(), lastTotal: 0, context: null };
-    const fd = openSync(file, 'r');
-    try {
-      const chunk = Buffer.alloc(1 << 20);
-      let carry = '';
-      let pos = cache.offset;
-      let consumed = cache.offset;
-      for (;;) {
-        const n = readSync(fd, chunk, 0, chunk.length, pos);
-        if (n <= 0) break;
-        pos += n;
-        const text = carry + chunk.subarray(0, n).toString('utf8');
-        const lines = text.split('\n');
-        carry = lines.pop() ?? '';
-        consumed = pos - Buffer.byteLength(carry);
-        for (const line of lines) this.parse(cache, file, line);
-      }
-      cache.offset = consumed;
-      cache.mtimeMs = st.mtimeMs;
-    } finally {
-      closeSync(fd);
-    }
-    this.files.set(file, cache);
-    return cache;
-  }
-
-  private readonly byThread = new Map<string, string>();
 
   /**
    * 一段 Codex 对话当前占用的上下文：最近一次请求的 token 数与模型上下文窗口。
    * CloudCLI 报给客户端的是整段对话累计的 token 数，长对话会显示成上限的几十倍，用这个替换。
    */
-  context(threadId: string): { used: number; total: number } | undefined {
+  async context(threadId: string): Promise<{ used: number; total: number } | undefined> {
     if (!/^[\w-]{8,80}$/.test(threadId)) return undefined;
-    let file = this.byThread.get(threadId);
-    if (!file || !existsSync(file)) {
-      const suffix = `-${threadId}.jsonl`;
-      file = this.jsonlFiles(this.root).find((f) => f.endsWith(suffix));
-      if (!file) return undefined;
-      if (this.byThread.size > 5000) this.byThread.clear();
-      this.byThread.set(threadId, file);
+    const find = () => [...this.files.values()].find((f) => f.name.endsWith(`-${threadId}.jsonl`));
+    let f = find();
+    if (f) await Promise.race([this.update(f.name), new Promise((r) => setTimeout(r, CONTEXT_WAIT_MS))]);
+    else {
+      // 刚新建的对话，还没扫到
+      await this.refresh(CONTEXT_WAIT_MS);
+      f = find();
     }
-    try {
-      const c = this.refresh(file).context;
-      return c && c.used > 0 ? { ...c } : undefined;
-    } catch {
-      return undefined;
-    }
+    const c = f?.context;
+    return c && c.used > 0 ? { ...c } : undefined;
   }
 
-  /** 工作目录在这些项目（或其子目录）下的 Codex 用量。 */
+  /** 工作目录在这些项目（或其子目录）下的 Codex 用量（已经读进来的部分；要最新的先 refresh）。 */
   records(projectPaths: string[]): UsageRecord[] {
     if (!projectPaths.length) return [];
     const inside = (cwd: string) => projectPaths.some((p) => cwd === p || cwd.startsWith(p.endsWith('/') ? p : p + '/'));
     const out = new Map<string, UsageRecord>();
-    for (const file of this.jsonlFiles(this.root)) {
-      try {
-        const cache = this.refresh(file);
-        if (cache.cwd === null || !inside(cache.cwd)) continue;
-        for (const r of (cache.records.size ? cache.records : cache.counts).values()) out.set(r.id, r);
-        for (const r of cache.extras.values()) out.set(r.id, r);
-      } catch {
-        /* 单个文件读失败不影响其他 */
-      }
+    for (const f of this.files.values()) {
+      if (f.cwd === null || !inside(f.cwd)) continue;
+      for (const r of f.records.values()) if (!f.exact || !r.id.startsWith(COUNT)) out.set(r.id, r);
     }
     return [...out.values()];
   }
 }
+
+/** 打开对话时最多等这么久；没读到就先用 CloudCLI 给的数 */
+const CONTEXT_WAIT_MS = 2_000;
 
 export interface UsageTotals extends Tokens {
   requests: number;

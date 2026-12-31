@@ -39,6 +39,7 @@ const api: ClientApi = {
     pickAndUpload: () => invoke('api:pickAndUpload'),
     uploadBytes: (name, type, data) => invoke('api:uploadBytes', name, type, data),
     assetImage: (path) => invoke('api:assetImage', path),
+    replyImage: (sessionId, path, known) => invoke('api:replyImage', sessionId, path, known),
     pickFolder: () => invoke('api:pickFolder'),
     sessions: (projectId, offset) => invoke('api:sessions', projectId, offset),
     createSession: (projectId, provider) => invoke('api:createSession', projectId, provider),

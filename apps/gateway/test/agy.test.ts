@@ -163,6 +163,28 @@ describe('AgyRuntime', () => {
     agy.close();
   });
 
+  it('deletes a conversation for good while keeping its usage, but not while it is running', async () => {
+    const { agy, next, stateDir } = setup();
+    const s = agy.create('/w');
+    send(agy, s.id, 'big');
+    await next((f) => f.kind === 'complete');
+    const used = agy.records(['/w']).length;
+    expect(used).toBeGreaterThan(0);
+    send(agy, s.id, 'hold');
+    await next((f) => f.kind === 'stream_delta');
+    expect(await agy.remove(s.id)).toBe(false);
+    agy.close();
+
+    const again = setup({ stateDir }).agy;
+    expect(again.has(s.id)).toBe(true);
+    expect(await again.remove(s.id)).toBe(true);
+    expect(again.has(s.id)).toBe(false);
+    expect((await again.history(s.id, 50, 0)).messages).toEqual([]);
+    expect(again.records(['/w']).length).toBeGreaterThanOrEqual(used);
+    again.close();
+    expect(setup({ stateDir }).agy.has(s.id)).toBe(false);
+  });
+
   it('replays the running turn to a client that (re)subscribes, and reports idle afterwards', async () => {
     const { agy, next } = setup();
     const s = agy.create('/w');

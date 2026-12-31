@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { BrowserWindow, app, clipboard, ipcMain, powerMonitor, shell } from 'electron';
-import type { AppInfo, CloudCliCredentials, GatewayLimits, KeyPatch, NewServerInput, RefreshTask } from '@shared/types';
+import type { AppInfo, CloudCliCredentials, GatewayLimits, KeyPatch, KeyProvider, NewServerInput, RefreshTask } from '@shared/types';
 import { Fleet } from './fleet';
 import { GatewayService } from './gateways';
 import { OpsService, type DeployStep } from './ops';
@@ -104,7 +104,7 @@ async function start() {
   handle('gateway:issue', (id: string, note: string, name: string) => gateways.issue(id, note, name));
   handle('gateway:updateKey', (id: string, keyId: string, patch: KeyPatch) => gateways.updateKey(id, keyId, patch));
   handle('gateway:deleteKey', (id: string, keyId: string) => gateways.deleteKey(id, keyId));
-  handle('gateway:resetUsage', (id: string, keyId: string) => gateways.resetUsage(id, keyId));
+  handle('gateway:resetUsage', (id: string, keyId: string, provider?: KeyProvider) => gateways.resetUsage(id, keyId, provider));
   // 由主进程直接写剪贴板，凭证原文不经过界面
   handle('gateway:copyKey', async (id: string, keyId: string) => {
     const ticket = await gateways.savedTicket(id, keyId);

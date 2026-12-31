@@ -8,6 +8,8 @@ import { AttachmentThumb, rememberThumb } from './AttachmentThumb';
 import { MessageContent, StreamingMarkdown } from '../rich/MessageContent';
 import { matchesShortcut } from '@shared/shortcuts';
 import { useSmoothText } from '../smooth';
+import { useDraft, type PendingFile } from '../drafts';
+import { ReplyImageSession } from '../rich/replyImages';
 import { cleanError, shortJson, toolSummary } from '../util';
 import { IconTip } from './IconTip';
 import { PermissionCard } from './PermissionCard';
@@ -26,7 +28,7 @@ type Action =
   | { type: 'background'; tasks: ChatState['background'] }
   /** 服务器说这一轮已经结束（漏掉了"完成"事件时自我校正） */
   | { type: 'settle'; background: ChatState['background'] };
-type Pending = Attachment & { preview?: string };
+type Pending = PendingFile;
 
 /** 发出的附件在气泡里的样子；图片记下本地预览，换成对话记录里的同一张图时直接用，不必再向网关要 */
 function bubbleAttachments(list: Pending[]): UserAttachment[] {
@@ -53,6 +55,9 @@ function reducer(state: ChatState, action: Action): ChatState {
       return { ...state, needsReload: false };
   }
 }
+
+/** 已放回输入框的消息（取消通知可能来两次：当时一次、重连或切回对话后又一次） */
+const restored = new Set<string>();
 
 /**
  * 每次从服务器读取的记录条数（CloudCLI 的一条可能是一段回复、一次工具调用或其结果）。
@@ -124,11 +129,10 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
   const [state, dispatch] = useReducer(reducer, undefined, emptyChat);
   const [focus, toggleFocus] = useFocusMode();
   const [loading, setLoading] = useState(true);
-  const [draft, setDraft] = useState('');
+  // 没发出去的文字和附件按对话保留，切走再回来还在
+  const { text: draft, setText: setDraft, files: attachments, setFiles: setAttachments, uploading, setUploading } = useDraft(sessionId);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [prefs, setPrefs] = useState<SendOptions>(() => loadPrefs(provider));
-  const [attachments, setAttachments] = useState<Pending[]>([]);
-  const [uploading, setUploading] = useState(0);
   const [dragging, setDragging] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -165,17 +169,16 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
     map.set(id, { text, attachments: files });
     if (map.size > 30) map.delete(map.keys().next().value!);
   };
-  /** 已放回输入框的（取消通知可能来两次：当时一次、重连后又一次） */
-  const restored = useRef(new Set<string>());
   /** frame：网关带回的排队消息内容，切换过对话、本机已不记得时用它 */
   const restore = (id: string, note = '这条消息没有发出去，已放回输入框', frame?: Frame) => {
-    if (restored.current.has(id)) return;
+    if (restored.has(id)) return;
     const sent = outgoing.current.get(id) ?? (typeof frame?.content === 'string' ? { text: frame.content, attachments: (Array.isArray(frame.attachments) ? frame.attachments : []) as Pending[] } : undefined);
     if (!sent) return;
-    restored.current.add(id);
+    restored.add(id);
     outgoing.current.delete(id);
     if (!sent.text && !sent.attachments.length) return;
-    setDraft((d) => (d.trim() ? `${sent.text}\n\n${d}` : sent.text));
+    // 草稿会一直留着：同一条的通知再来一次时不重复添加
+    setDraft((d) => (sent.text && d.includes(sent.text) ? d : d.trim() ? `${sent.text}\n\n${d}` : sent.text));
     if (sent.attachments.length) setAttachments((list) => [...sent.attachments, ...list]);
     message.warning(note);
   };
@@ -510,7 +513,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
     </>
   );
   return (
-    <>
+    <ReplyImageSession.Provider value={sessionId}>
       <div className="chat-body">
       <div
         className="chat-scroll"
@@ -737,7 +740,7 @@ function ChatBody({ sessionId, project, conn, shortcuts, onChanged, provider }: 
           )}
         </div>
       </div>
-    </>
+    </ReplyImageSession.Provider>
   );
 }
 

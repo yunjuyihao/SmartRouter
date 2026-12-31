@@ -93,6 +93,8 @@ export const DISK_REMINDER =
 
 /** 服务器配置低、多人共用：重活会拖垮所有人的对话，明确禁止；该去哪里跑由调用处补上。 */
 const NO_HEAVY_TASKS = '严禁在这台服务器（VPS）上运行 CPU 或内存密集的任务（例如编译、打包、大型测试、大批量数据处理）：它配置低、由多人共用，会拖慢甚至卡死所有人的对话。';
+/** 见 memguard.ts：AI 只会看到命令被强制结束，告诉它原因，免得反复重试 */
+const MEMORY_KILL = '占用内存过多的脚本会被服务器自动结束（退出码 137），遇到时不要原样重试。';
 
 /**
  * Claude Code 的系统提示说输出显示在终端里，Claude 因此不太敢用公式和复杂排版。
@@ -107,9 +109,16 @@ export const RENDER_HINT = '你的回复会在 SmartRouter 图形界面里渲染
  */
 export const NO_ARTIFACT_HINT = '不要把文章、报告、方案、页面等内容发布到 claude.ai（不要用 Artifact 发布工具，也不要用 Claude Docs 等 claude.ai 文档工具新建文档）：用户只在 SmartRouter 里看你的回复。内容直接写在回复里；需要保存成文件时，写到项目目录（或用户指定的位置）。只有用户明确要求发布到 claude.ai 时才这样做。';
 
+/**
+ * AI 回复里的图片由网关从服务器上读出来给客户端显示，电脑上的路径读不到，所以要先放到服务器上。
+ * copy：图片在用户电脑上时怎么传过来（没有本机远程控制时省略）。
+ */
+const imageHint = (copy = '') =>
+  `想让用户在对话里看到图片时：先把图片放到这台服务器的当前工作目录里${copy}（单张不超过 10 MB，png、jpg、gif、webp、svg；用户以后还会回看，不要随手删掉），再在回复里写 \`![说明](图片在服务器上的绝对路径)\`，图片会直接显示出来。写 \`C:\\...\` 这样的电脑路径显示不了。`;
+
 /** 没有本机远程控制时（例如在手机上对话）附给 Claude 的说明。 */
 export function serverGuidance(pcOffline = false): string {
-  const base = `${DISK_REMINDER}\n\n${NO_HEAVY_TASKS}确实需要时先告诉用户，改在用户的电脑上运行。\n\n${RENDER_HINT}\n\n${NO_ARTIFACT_HINT}`;
+  const base = `${DISK_REMINDER}\n\n${NO_HEAVY_TASKS}确实需要时先告诉用户，改在用户的电脑上运行。${MEMORY_KILL}\n\n${RENDER_HINT}\n\n${imageHint()}\n\n${NO_ARTIFACT_HINT}`;
   return pcOffline ? `用户正在手机上对话，用户的电脑当前不在线：这次无法操作电脑上的项目文件夹，需要时请告诉用户先打开电脑上的客户端。\n\n${base}` : base;
 }
 
@@ -126,9 +135,11 @@ export function hostGuidance(host: HostRecord, folder: string, configPath: strin
     '',
     DISK_REMINDER.replace('需要保留的成果可以写进回复里', '需要保留的成果建议保存到上面的本机项目目录里'),
     '',
-    `${NO_HEAVY_TASKS}这类任务放到上面的本机上运行。`,
+    `${NO_HEAVY_TASKS}这类任务放到上面的本机上运行。${MEMORY_KILL}`,
     '',
     RENDER_HINT,
+    '',
+    imageHint(`，图片在本机上就用 \`scp -F ${configPath} '${alias}:${folder.replace(/\\/g, '/')}/图片.png' .\` 传过来`),
     '',
     NO_ARTIFACT_HINT,
   ].join('\n');
@@ -145,6 +156,7 @@ const OTHER_STARTS = [
   '严禁在这台服务器（VPS）上运行',
   '你的回复会在 SmartRouter 图形界面里渲染',
   '用户是在 SmartRouter 图形客户端',
+  '想让用户在对话里看到图片时',
   '不要把文章、报告、方案、页面等内容发布到 claude.ai',
 ];
 

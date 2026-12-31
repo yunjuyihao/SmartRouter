@@ -79,8 +79,10 @@ async function main() {
     await gateway.start();
     const shutdown = () => {
       log('收到停止信号，正在退出');
-      gateway.stop();
-      setTimeout(() => process.exit(0), 500).unref();
+      const exit = () => process.exit(0);
+      setTimeout(exit, 3_000).unref();
+      // 至少留 500 毫秒让断开连接的通知发出去
+      void Promise.all([gateway.stop(), new Promise((r) => setTimeout(r, 500))]).then(exit, exit);
     };
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);

@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, extname, join } from 'node:path';
@@ -478,12 +478,36 @@ export class AgyRuntime {
     this.save();
   }
 
-  /** 归档：从列表隐藏，不删除记录（与 CloudCLI 的删除一致）。 */
+  /** 归档：从列表隐藏，过几天由 ArchiveCleanup 彻底删除（与 CloudCLI 的对话一致）。 */
   archive(sessionId: string) {
     const s = this.get(sessionId);
     if (!s) return;
     s.archived = true;
     this.save();
+  }
+
+  /** 全部对话，含已归档的 */
+  all(): AgySession[] {
+    return Object.values(this.sessions).map((s) => ({ ...s }));
+  }
+
+  /** 彻底删除一段对话：agy 自己的记录、网关的记录都删。用量照常保留。正在运行的不删。 */
+  async remove(sessionId: string): Promise<boolean> {
+    const s = this.get(sessionId);
+    if (!s) return true;
+    if (this.runs.has(sessionId)) return false;
+    // agy 已经卸载时没有东西可删，只清网关这边
+    if (s.acpId && this.status().installed) {
+      await this.cli(['conversations', 'clean', '--yes', s.acpId]).catch((error: Error) => {
+        if (!/not found/i.test(error.message)) throw error;
+      });
+    }
+    rmSync(this.historyPath(sessionId), { force: true });
+    delete this.sessions[sessionId];
+    this.loaded.delete(s.acpId ?? '');
+    this.applied.delete(s.acpId ?? '');
+    this.save();
+    return true;
   }
 
   details(sessionId: string): Frame | undefined {

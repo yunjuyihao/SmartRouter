@@ -567,6 +567,7 @@ const PROVIDER_ITEMS: Array<{ id: KeyProvider; label: string; icon: ReactNode }>
   { id: 'codex', label: 'Codex', icon: <OpenAIOutlined /> },
   { id: 'agy', label: 'Antigravity', icon: <GeminiFilled /> },
 ];
+const providerLabel = (id: KeyProvider) => PROVIDER_ITEMS.find((p) => p.id === id)!.label;
 const ALL_PROVIDERS: KeyProvider[] = PROVIDER_ITEMS.map((p) => p.id);
 
 /** 这把 Key 能用的对话类型：亮 = 已开通，灰 = 未开通，点一下切换。全关时 Key 仍能连上、看项目和历史，只是不能对话。 */
@@ -635,6 +636,8 @@ function DailyBars({ days }: { days: Array<UsageTotals & { date: string }> }) {
 
 type UsageKey = GatewayUsageView['keys'][number];
 type UsageRow = { rid: string; key: UsageKey; provider: KeyProvider; first: boolean; totals: UsageTotals; byDay?: Array<UsageTotals & { date: string }> };
+/** 网关能不能按对话类型分别归零（0.52.0 起）。旧网关只会整把 Key 一起归零，界面照旧 */
+const byProvider = (r: UsageRow) => Boolean(r.key.usageResets);
 const ZERO: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, requests: 0, costUsd: 0, costCny: 0 };
 
 /** 每把 Key 拆成 Claude、Codex、Antigravity 各一行（网关还不统计的那一家没有这一行）。 */
@@ -657,10 +660,10 @@ function UsageCard({ serverId }: { serverId: string }) {
     api.gateway.usage(serverId, d).then(setData, (e) => setError(cleanError(e)));
   };
   useEffect(() => load(days), [days]);
-  const reset = async (keyId: string) => {
+  const reset = async (keyId: string, provider?: KeyProvider) => {
     try {
-      await api.gateway.resetUsage(serverId, keyId);
-      message.success('已归零');
+      await api.gateway.resetUsage(serverId, keyId, provider);
+      message.success(provider ? `${providerLabel(provider)} 已归零` : '已归零');
       load(days);
     } catch (e) {
       message.error(cleanError(e));
@@ -679,6 +682,7 @@ function UsageCard({ serverId }: { serverId: string }) {
     >
       {error && <Alert type="error" showIcon message={error} />}
       {!data && !error && <Spin />}
+      {data?.indexing !== undefined && <Alert type="info" showIcon style={{ marginBottom: 12 }} message={`网关正在统计以前的用量（${data.indexing}%），下面的数字会偏少，过几分钟再刷新`} />}
       {data && (
         <>
           {data.codex ? (
@@ -717,7 +721,7 @@ function UsageCard({ serverId }: { serverId: string }) {
                         <Typography.Text style={{ maxWidth: 120 }} ellipsis={{ tooltip: r.key.note || r.key.id }}>{r.key.note || r.key.id}</Typography.Text>
                         {r.key.revoked && <Tag color="red">已撤销</Tag>}
                       </Space>
-                      {r.key.usageResetAt && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{new Date(r.key.usageResetAt).toLocaleString()} 归零后</Typography.Text>}
+                      {!byProvider(r) && r.key.usageResetAt && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{new Date(r.key.usageResetAt).toLocaleString()} 归零后</Typography.Text>}
                     </Space>
                   ),
               },
@@ -725,14 +729,18 @@ function UsageCard({ serverId }: { serverId: string }) {
                 ? [
                     {
                       title: '类型',
-                      render: (_: unknown, r: UsageRow) =>
-                        r.provider === 'claude' ? (
-                          <span className="usage-provider"><ClaudeFilled style={{ color: '#d97757' }} />Claude</span>
-                        ) : r.provider === 'agy' ? (
-                          <span className="usage-provider"><GeminiFilled style={{ color: '#4a8af4' }} />Antigravity</span>
-                        ) : (
-                          <span className="usage-provider"><OpenAIOutlined />Codex</span>
-                        ),
+                      render: (_: unknown, r: UsageRow) => (
+                        <Space direction="vertical" size={0}>
+                          {r.provider === 'claude' ? (
+                            <span className="usage-provider"><ClaudeFilled style={{ color: '#d97757' }} />Claude</span>
+                          ) : r.provider === 'agy' ? (
+                            <span className="usage-provider"><GeminiFilled style={{ color: '#4a8af4' }} />Antigravity</span>
+                          ) : (
+                            <span className="usage-provider"><OpenAIOutlined />Codex</span>
+                          )}
+                          {r.key.usageResets?.[r.provider] && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{new Date(r.key.usageResets[r.provider]!).toLocaleString()} 归零后</Typography.Text>}
+                        </Space>
+                      ),
                     },
                   ]
                 : []),
@@ -745,11 +753,11 @@ function UsageCard({ serverId }: { serverId: string }) {
               {
                 title: '',
                 render: (_, r) =>
-                  r.first && (
+                  (r.first || byProvider(r)) && (
                     <Popconfirm
-                      title="把这把 Key 的已用额度归零？"
-                      description="之前的用量不再计入（对话记录不受影响），客户端里这把 Key 看到的用量也从零开始。"
-                      onConfirm={() => void reset(r.key.id)}
+                      title={byProvider(r) ? `把 ${r.key.note || r.key.id} 的 ${providerLabel(r.provider)} 用量归零？` : '把这把 Key 的已用额度归零？'}
+                      description={`${byProvider(r) ? `只影响 ${providerLabel(r.provider)}，其他的不变。` : ''}之前的用量不再计入（对话记录不受影响），客户端里这把 Key 看到的用量也从零开始。`}
+                      onConfirm={() => void reset(r.key.id, byProvider(r) ? r.provider : undefined)}
                     >
                       <Button size="small">归零</Button>
                     </Popconfirm>
@@ -758,7 +766,7 @@ function UsageCard({ serverId }: { serverId: string }) {
             ]}
           />
           <Typography.Paragraph type="secondary" style={{ marginTop: 8, fontSize: 12, marginBottom: 0 }}>
-            {data.codex ? `Claude 按 Anthropic、Codex 按 OpenAI 的官方 API 标准价折算${data.agy ? '，Antigravity 里的 Gemini 模型按 Google、Claude 模型按 Anthropic 的价格' : ''}` : '按 Claude 官方 API 标准价折算'}，汇率固定 1 美元 = {data.rate} 元。只统计划给各 Key 的项目；归零过的 Key 只算归零之后的用量。
+            {data.codex ? `Claude 按 Anthropic、Codex 按 OpenAI 的官方 API 标准价折算${data.agy ? '，Antigravity 里的 Gemini 模型按 Google、Claude 模型按 Anthropic 的价格' : ''}` : '按 Claude 官方 API 标准价折算'}，汇率固定 1 美元 = {data.rate} 元。只统计划给各 Key 的项目；归零过的只算归零之后的用量。
             {data.codex && ` 每把 Key 分 ${data.agy ? 'Claude、Codex、Antigravity 三' : 'Claude、Codex 两'}行，点行首的加号看每日费用。实际用的是订阅，并不按此计费，数字用于了解用量规模。`}
             {[...data.unpricedModels, ...(data.codex?.unpricedModels ?? []), ...(data.agy?.unpricedModels ?? [])].length > 0 && ` 未知价格的模型：${[...data.unpricedModels, ...(data.codex?.unpricedModels ?? []), ...(data.agy?.unpricedModels ?? [])].join('、')}。`}
           </Typography.Paragraph>

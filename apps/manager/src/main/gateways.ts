@@ -13,7 +13,7 @@ import {
 } from '@claudefans/core';
 import bundle from '../../../gateway/dist/claudefans-gateway.mjs?raw';
 import { GATEWAY_VERSION } from '../../../gateway/src/version';
-import type { CloudProjectView, GatewayKeyView, GatewayLimits, GatewayStatusView, GatewayUsageView, KeyPatch } from '@shared/types';
+import type { CloudProjectView, GatewayKeyView, GatewayLimits, GatewayStatusView, GatewayUsageView, KeyPatch, KeyProvider } from '@shared/types';
 import type { Fleet } from './fleet';
 import type { TicketStore } from './store';
 
@@ -153,8 +153,8 @@ export class GatewayService {
     return updated;
   }
 
-  resetUsage(id: string, keyId: string) {
-    return this.admin(id, { op: 'keys.resetUsage', id: keyId });
+  resetUsage(id: string, keyId: string, provider?: KeyProvider) {
+    return this.admin(id, { op: 'keys.resetUsage', id: keyId, ...(provider ? { provider } : {}) });
   }
 
   async deleteKey(id: string, keyId: string) {

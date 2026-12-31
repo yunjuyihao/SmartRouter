@@ -672,7 +672,6 @@ def setup_claude(options):
     install_claude('stable')
     value=version(home()/'.local/bin/claude')
     user_files('append_unique','.profile',content='export PATH="$HOME/.local/bin:$PATH"',mode=0o644)
-    setup_claude_defaults()
     log(value+'；请由本人完成 Claude 账号授权。')
 
 def setup_claude_update(options):
@@ -721,25 +720,6 @@ def setup_agy(options):
     user_files('append_unique','.profile',content='export PATH="$HOME/.local/bin:$PATH"',mode=0o644)
     if (home()/AGY_TOKEN).is_file():log('Antigravity 已登录 Google 账号，网关可直接使用。')
     else:log('首次使用请'+AGY_LOGIN_HINT+'。按 Google 条款，Antigravity 只能给你自己的 Key 用。')
-
-# 所有 Claude 项目的默认值（写在工作用户的 ~/.claude/settings.json，对所有项目生效）：
-# 上下文到 300k 时自动压缩，提示缓存 5 分钟。只补没有的项，用户自己改过的保留。
-CLAUDE_DEFAULTS={'autoCompactWindow':300000,'promptCacheTtl':'5m'}
-
-def setup_claude_defaults():
-    raw=user_read('.claude/settings.json')
-    try:settings=json.loads(raw) if raw.strip() else {}
-    except ValueError:
-        log('~/.claude/settings.json 不是有效的 JSON，未写入默认的上下文与缓存设置，请检查该文件。');return
-    if not isinstance(settings,dict):
-        log('~/.claude/settings.json 格式不对，未写入默认的上下文与缓存设置。');return
-    missing={k:v for k,v in CLAUDE_DEFAULTS.items() if k not in settings}
-    if not missing:return
-    settings.update(missing)
-    user_write('.claude/settings.json',json.dumps(settings,indent=2,ensure_ascii=False)+'\n',0o600)
-    names={'autoCompactWindow':'上下文 300k 自动压缩','promptCacheTtl':'提示缓存 5 分钟'}
-    log('已设置 Claude 默认值：'+'、'.join(names[k] for k in missing)+'。')
-
 
 def setup_git_identity():
     a=account();entry=pwd.getpwnam(a['username'])

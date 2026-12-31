@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, powerMonitor, shell } from 'electron';
 import type { Attachment, ConnState, Interjection, RunningReply, ScheduledMessage, SearchResult, HistoryPage, HostControlState, Me, ModelOption, PermissionAnswer, Project, Provider, ProviderOption, QuotaView, SendOptions, SessionSummary, UsageSummary } from '../shared/types';
-import { runningList } from '../shared/types';
+import { fetchReplyImage, runningList } from '../shared/types';
 import { diagLog, diagPath, diagStartup, watchWindow } from './diag';
 import { GatewayClient, GatewayHttpError } from './gateway';
 import { HostBridge } from './hostbridge';
@@ -327,6 +327,7 @@ async function start() {
         (e) => (e instanceof GatewayHttpError && e.status === 404 ? null : Promise.reject(e)),
       ),
   );
+  handle('api:replyImage', (sessionId: string, path: string, known?: string) => fetchReplyImage((p) => requireClient().http('GET', p, undefined, 90_000), String(sessionId), String(path), known));
   handle('api:pickFolder', async () => {
     const result = await dialog.showOpenDialog(window!, { title: '选择这个项目在本机的文件夹', properties: ['openDirectory', 'createDirectory'] });
     return result.canceled ? null : (result.filePaths[0] ?? null);

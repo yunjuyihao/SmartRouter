@@ -67,6 +67,27 @@ export class HistoryImages {
     }
   }
 
+  /** AI 回复里放在 /tmp 的图片留一份（见 replyimages.ts）；name 由网关生成，不来自客户端 */
+  keep(name: string, data: Buffer): void {
+    try {
+      mkdirSync(this.dir, { recursive: true });
+      writeFileSync(join(this.dir, name), data);
+    } catch {
+      /* 留不下来只影响原文件没了之后的显示 */
+    }
+  }
+
+  recall(name: string): Buffer | undefined {
+    const file = join(this.dir, name);
+    try {
+      const data = readFileSync(file);
+      touch(file);
+      return data;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** 删掉过期的，再把总量压到上限以内；返回删掉的文件数。 */
   sweep(now = Date.now()): number {
     let entries: Array<{ file: string; at: number; size: number }>;

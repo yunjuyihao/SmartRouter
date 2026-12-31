@@ -4,13 +4,18 @@ import { createServer as createHttpsServer } from 'node:https';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createNetServer, type Server as NetServer } from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extname, join, resolve as resolvePath } from 'node:path';
+import { dirname, extname, join, resolve as resolvePath } from 'node:path';
 import { readdir, readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
 import { Admission, poolOf, type MemoryUse, type Pool } from './admission.js';
 import { BIG_TRANSCRIPT_BYTES, BigHistory, sizeOf, type HistoryPage } from './bighistory.js';
 import { systemMemory } from './memory.js';
+import { applyClaudeDefaults } from './claudedefaults.js';
+import { ArchiveCleanup } from './archivecleanup.js';
+import { CodexCleanup, deleteCodexThread } from './codexcleanup.js';
 import { CpuTamer } from './cputame.js';
+import { MemoryGuard } from './memguard.js';
+import { ScriptFinder } from './procs.js';
 import { ChatHub, FORBIDDEN_OPTIONS } from './chat.js';
 import { hostGuidance, serverGuidance, stripGuidance } from './hostssh.js';
 import { Interjections } from './interject.js';
@@ -23,7 +28,7 @@ import { QuotaProbe, readCodexQuota, type QuotaView } from './quota.js';
 import { codexLauncher } from './codex-rpc.js';
 import { Ownership, NotFound, type CloudProject } from './ownership.js';
 import { AgyRuntime, type AgyOptions } from './agy.js';
-import { GatewayState, USD_CNY, digestOf, providerDenied, providersOf, validFolder, type KeyRecord } from './state.js';
+import { GatewayState, USD_CNY, PROVIDERS, digestOf, providerDenied, providersOf, usageStart, validFolder, type KeyRecord } from './state.js';
 
 import { adminSocketPath, Certificates, RETRY_MS, type TlsStatus } from './cert.js';
 import type { AcmeOptions, IssuedCert } from './acme.js';
@@ -31,6 +36,7 @@ import { WEB_ASSETS } from './webassets.generated.js';
 import { gunzipSync, gzip } from 'node:zlib';
 import { GATEWAY_VERSION } from './version.js';
 import { UploadStore } from './uploads.js';
+import { ReplyImages } from './replyimages.js';
 import { HISTORY_IMAGE_PREFIX, HistoryImages, imageDigest, parseImageDataUrl } from './historyimages.js';
 
 export { GATEWAY_VERSION };
@@ -57,6 +63,14 @@ export interface GatewayConfig {
   sshDir?: string;
   /** Claude Code 对话记录目录，默认 ~/.claude/projects（用于用量统计） */
   claudeProjectsDir?: string;
+  /** Codex 对话多少天没用就自动删除，默认 30；0 = 不删 */
+  codexKeepDays?: number;
+  /** 用户删除（归档）的项目和对话过多少天彻底删除，默认 3；0 = 不删 */
+  archiveKeepDays?: number;
+  /** AI 跑的单个脚本最多用整机内存的百分之几，超过就结束它；默认 50，0 为不限制 */
+  scriptMemoryPercent?: number;
+  /** 仅测试用：AI 回复里的图片从哪里读 */
+  replyImages?: { home?: string; root?: string; cloudRoot?: () => string | undefined };
   /** 仅测试：Claude 对话记录到多大就由网关自己读（默认 128 MB） */
   bigTranscriptBytes?: number;
   /** 仅测试：替代读取整机内存占用 */
@@ -161,9 +175,12 @@ function imageByPath(a: unknown, image: ImageRef): unknown {
   const { data: _drop, ...rest } = a as Record<string, unknown>;
   return { name: ref.name ?? '图片', ...rest, path: ref.path };
 }
+/** 查用量时最多等新内容读这么久 */
+const USAGE_WAIT_MS = 4_000;
+
 /**
  * Claude 会话的上下文上限换成自动压缩窗口：CloudCLI 报的是模型窗口（Opus 是 100 万），
- * 而 ~/.claude/settings.json 的 autoCompactWindow（部署默认 300k）到了就会压缩，客户端圆环应以它为满。Codex 会话不动。
+ * 而 ~/.claude/settings.json 的 autoCompactWindow（默认 300k，见 claudedefaults.ts）到了就会压缩，客户端圆环应以它为满。Codex 会话不动。
  */
 export function capContextWindow(page: unknown, window: number | undefined): unknown {
   const p = page as { messages?: Array<{ provider?: unknown }>; tokenUsage?: { total?: unknown } } | undefined;
@@ -277,11 +294,16 @@ export class Gateway {
   private readonly codexThreads = new Map<string, string>();
   readonly uploads: UploadStore;
   private readonly historyImages: HistoryImages;
+  private readonly replyImages: ReplyImages;
   private readonly bigHistory = new BigHistory();
   readonly interjections: Interjections;
   readonly stopGuard: StopGuard;
   private reconcileTimer: NodeJS.Timeout | undefined;
   private sweepTimer: NodeJS.Timeout | undefined;
+  private cleanupTimer: NodeJS.Timeout | undefined;
+  private archiveTimer: NodeJS.Timeout | undefined;
+  archives: ArchiveCleanup | undefined;
+  private memoryTimer: NodeJS.Timeout | undefined;
   private renewTimer: NodeJS.Timeout | undefined;
   private admin: NetServer | undefined;
   /** 实际监听端口（配置为 0 时由系统分配） */
@@ -308,7 +330,7 @@ export class Gateway {
         if (this.codexThreads.size > 5000) this.codexThreads.clear();
         this.codexThreads.set(sessionId, (threadId = id));
       }
-      const ctx = this.codexUsage.context(threadId);
+      const ctx = await this.codexUsage.context(threadId);
       if (!ctx) return page;
       return { ...p, tokenUsage: { ...p.tokenUsage, used: ctx.used, ...(ctx.total > 0 ? { total: ctx.total } : {}) } };
     } catch {
@@ -375,6 +397,7 @@ export class Gateway {
     }
     this.uploads = new UploadStore(config.stateDir, config.assetsDir ? [config.assetsDir] : undefined);
     this.historyImages = new HistoryImages(join(config.stateDir, 'history-images'));
+    this.replyImages = new ReplyImages({ stateDir: config.stateDir, workRoot: config.workRoot, copies: this.historyImages, ...config.replyImages });
     this.cloud = new CloudCli(config.cloudcli);
     this.ownership = new Ownership(this.cloud, this.state, config.workRoot, (sessionId) => {
       const s = this.agy.get(sessionId);
@@ -382,8 +405,8 @@ export class Gateway {
     });
     this.admission = new Admission(() => this.state.limits, config.memory ?? systemMemory);
     this.hostSsh = new HostSsh(config.sshDir);
-    this.usage = new UsageIndex(config.claudeProjectsDir);
-    this.codexUsage = new CodexUsageIndex(config.codexSessionsDir ?? join(config.codexHome ?? join(homedir(), '.codex'), 'sessions'));
+    this.usage = new UsageIndex(config.claudeProjectsDir, join(config.stateDir, 'usage', 'claude.jsonl'), log);
+    this.codexUsage = new CodexUsageIndex(config.codexSessionsDir ?? join(config.codexHome ?? join(homedir(), '.codex'), 'sessions'), join(config.stateDir, 'usage', 'codex.jsonl'), log);
     this.tunnels = new Tunnels((keyId) => this.hub.hostPeer(keyId), log);
     this.interjections = new Interjections({
       cloud: this.cloud,
@@ -424,10 +447,22 @@ export class Gateway {
   /** 只剩后台任务的会话 → 所属 Key（管理端据此显示每把 Key 的后台任务数） */
   private backgroundOwners = new Map<string, { keyId: string; provider: Pool }>();
 
+  /** 把刚写的对话记录统计进来；最多等几秒，没读完就先给已经读到的 */
+  private async refreshUsage(): Promise<void> {
+    await Promise.all([this.usage.refresh(USAGE_WAIT_MS), this.codexUsage.refresh(USAGE_WAIT_MS)]);
+  }
+
+  /** 第一次统计（装上 0.50.0 后要把以前的对话记录读一遍）还没完成时，读到了百分之几；这时的用量偏少 */
+  private usageIndexing(): { indexing?: number } {
+    const progress = [this.usage.progress, this.codexUsage.progress].filter((p) => p !== undefined);
+    return progress.length ? { indexing: Math.min(...progress) } : {};
+  }
+
   /** 这把 Key 计入用量的记录（Claude、Codex 或 Antigravity）：只算已用额度归零之后的 */
   keyUsage(key: KeyRecord, provider: 'claude' | 'codex' | 'agy' = 'claude'): UsageRecord[] {
     const records = (provider === 'codex' ? this.codexUsage : provider === 'agy' ? this.agy : this.usage).records(key.projects);
-    return key.usageResetAt ? records.filter((r) => r.ts >= key.usageResetAt!) : records;
+    const start = usageStart(key, provider);
+    return start ? records.filter((r) => r.ts >= start) : records;
   }
 
   /** 每把 Key 当前运行中、排队、只剩后台任务的会话数；byProvider（0.48.0 起）按对话类型分开 */
@@ -615,7 +650,7 @@ export class Gateway {
         if (!name || name.length > 64 || /[\r\n]/.test(name)) throw new UpstreamError(400, '项目名须为 1–64 个字符', 'INVALID_NAME');
         await this.cloud.request('PUT', `/api/projects/${project.projectId}/rename`, { displayName: name });
       } else {
-        // 归档（CloudCLI 的删除）：从列表隐藏，不删除磁盘上的文件与对话记录
+        // 归档（CloudCLI 的删除）：从列表隐藏；对话记录几天后由 ArchiveCleanup 彻底删除，项目文件夹里的文件不动
         await this.cloud.request('DELETE', `/api/projects/${project.projectId}`);
       }
       this.listChanged(key.id, method === 'DELETE' ? { removedProject: project.projectId } : {});
@@ -666,12 +701,13 @@ export class Gateway {
       return json(res, 200, { dataUrl: `data:${type};base64,${data.toString('base64')}` });
     }
     if (method === 'GET' && path === '/v1/usage') {
+      await this.refreshUsage();
       const days = Math.min(90, Math.max(1, Number(url.searchParams.get('days') ?? 30) || 30));
       const tz = Number(url.searchParams.get('tz') ?? -480);
       const record = this.state.byId(key.id);
       const opts = { days, rate: USD_CNY, tzOffsetMinutes: Number.isFinite(tz) ? tz : -480 };
       // 顶层是 Claude（旧客户端只认这部分），Codex 单独放在 codex 里（0.24.0 起），Antigravity 放在 agy 里（0.35.0 起）
-      return json(res, 200, { ...summarize(this.keyUsage(record), opts), codex: summarize(this.keyUsage(record, 'codex'), opts), agy: summarize(this.keyUsage(record, 'agy'), opts) });
+      return json(res, 200, { ...summarize(this.keyUsage(record), opts), codex: summarize(this.keyUsage(record, 'codex'), opts), agy: summarize(this.keyUsage(record, 'agy'), opts), ...this.usageIndexing() });
     }
     if (method === 'PUT' && (m = path.match(/^\/v1\/projects\/([\w-]+)\/folder$/))) {
       const project = await own.project(key, m[1]!);
@@ -801,6 +837,22 @@ export class Gateway {
       await own.assertSession(key, m[1]!);
       return json(res, 200, { interjections: this.interjections.delivered(m[1]!) });
     }
+    if ((m = path.match(/^\/v1\/sessions\/([\w-]+)\/image$/)) && method === 'GET') {
+      // AI 在回复里用服务器路径发的图片（0.49.0 起）
+      const sessionId = m[1]!;
+      await own.assertSession(key, sessionId);
+      const image = await this.replyImages.read({
+        sessionId,
+        path: url.searchParams.get('path') ?? '',
+        known: url.searchParams.get('known') ?? undefined,
+        project: (await own.sessionPath(sessionId))!,
+        owned: this.state.byId(key.id).projects,
+        all: (await own.allProjects(60_000)).map((p) => p.path),
+        agy: this.agy.has(sessionId),
+        ownsUpload: (file) => this.uploads.get(file)?.keyId === key.id,
+      });
+      return json(res, 200, image);
+    }
     if ((m = path.match(/^\/v1\/sessions\/([\w-]+)(\/messages|\/token-usage)?$/))) {
       const sessionId = m[1]!;
       await own.assertSession(key, sessionId);
@@ -850,7 +902,7 @@ export class Gateway {
         this.listChanged(key.id);
         return json(res, 200, renamed);
       }
-      // 只归档，不从磁盘删除对话记录。
+      // 先归档，几天后由 ArchiveCleanup 彻底删除
       if (method === 'DELETE' && !sub) {
         const archived = await this.cloud.data('DELETE', `/api/providers/sessions/${sessionId}`);
         this.listChanged(key.id, { removedSession: sessionId });
@@ -905,7 +957,7 @@ export class Gateway {
     const id = String(request.id ?? '');
     switch (op) {
       case 'status':
-        return { version: GATEWAY_VERSION, ...this.admission.snapshot(), perKey: this.perKeyRuntime(), quota: this.quota.peek() ?? null, keys: this.state.keys().length, listen: this.config.listen, tls: this.tlsStatus() };
+        return { version: GATEWAY_VERSION, ...this.admission.snapshot(), perKey: this.perKeyRuntime(), quota: this.quota.peek() ?? null, keys: this.state.keys().length, listen: this.config.listen, tls: this.tlsStatus(), background: this.backgroundOwners.size, usageReady: this.usage.ready };
       case 'gateway.info':
         // 管理端在本地生成 Key 秘密，凭证所需的地址由这里提供（证书由 Let's Encrypt 保证，Key 里不再携带）
         return { version: GATEWAY_VERSION, origin: this.config.publicOrigin ?? null, listen: this.config.listen, tls: this.tlsStatus() };
@@ -916,7 +968,7 @@ export class Gateway {
       case 'keys.update':
         return this.state.update(id, { note: typeof request.note === 'string' ? request.note : undefined, revoked: typeof request.revoked === 'boolean' ? request.revoked : undefined, providers: request.providers });
       case 'keys.resetUsage':
-        return this.state.resetUsage(id);
+        return this.state.resetUsage(id, request.provider);
       case 'keys.delete':
         this.state.remove(id);
         return { id };
@@ -946,6 +998,8 @@ export class Gateway {
             note: k.note,
             revoked: Boolean(k.revokedAt),
             usageResetAt: k.usageResetAt ?? null,
+            // 0.52.0 起可以按对话类型分别归零；管理端看到这一项才会这么做
+            usageResets: Object.fromEntries(PROVIDERS.map((p) => [p, usageStart(k, p) ?? null])),
             totals: s.totals,
             today: s.today,
             byModel: s.byModel,
@@ -960,6 +1014,7 @@ export class Gateway {
         return {
           rate: opts.rate,
           days,
+          ...this.usageIndexing(),
           keys,
           totals: all.totals,
           today: all.today,
@@ -986,6 +1041,7 @@ export class Gateway {
       const all = await this.ownership.allProjects(0);
       return all.map((p) => ({ projectId: p.projectId, path: p.path, displayName: p.displayName, sessions: p.sessionMeta?.total ?? p.sessions?.length ?? 0, owner: this.state.ownerOfProject(p.path)?.id ?? null }));
     }
+    if (request.op === 'usage.summary') await this.refreshUsage();
     return this.manage(request);
   }
 
@@ -1058,10 +1114,52 @@ export class Gateway {
     } catch (error) {
       log('登记插话钩子失败：' + (error as Error).message);
     }
-    const tamer = new CpuTamer(log);
+    try {
+      const added = applyClaudeDefaults(this.config.claudeSettingsPath);
+      if (added.length) log('已在 Claude Code 用户设置中补上默认值：' + added.join('、'));
+    } catch (error) {
+      log('Claude Code 用户设置无法解析，未写入默认值：' + (error as Error).message);
+    }
+    this.usage.start();
+    this.codexUsage.start();
+    const cleanup = new CodexCleanup({
+      home: this.config.codexHome ?? join(homedir(), '.codex'),
+      setHome: this.config.codexHome !== undefined,
+      launcher: () => codexLauncher(this.config.codexBin),
+      keepDays: this.config.codexKeepDays,
+      counted: async () => (await this.codexUsage.refresh(), this.codexUsage.ready),
+      log,
+    });
+    this.cleanupTimer = setInterval(() => void cleanup.sweep().catch((error) => log('清理 Codex 旧对话失败：' + (error as Error).message)), 6 * 3_600_000);
+    const claudeProjectsDir = this.config.claudeProjectsDir ?? join(homedir(), '.claude', 'projects');
+    const archives = (this.archives = new ArchiveCleanup({
+      file: join(this.config.stateDir, 'archived.json'),
+      keepDays: this.config.archiveKeepDays,
+      cloud: this.cloud,
+      agy: this.agy,
+      claudeProjectsDir,
+      claudeDir: dirname(claudeProjectsDir),
+      deleteCodex: async (id) => {
+        const launcher = codexLauncher(this.config.codexBin);
+        if (launcher) await deleteCodexThread(launcher, id, this.config.codexHome);
+      },
+      counted: async () => {
+        await Promise.all([this.usage.refresh(), this.codexUsage.refresh()]);
+        return this.usage.ready && this.codexUsage.ready;
+      },
+      changed: () => this.ownership.invalidate(),
+      log,
+    }));
+    this.archiveTimer = setInterval(() => void archives.sweep().catch((error) => log('清理已归档的项目和对话失败：' + (error as Error).message)), 3_600_000);
+    const finder = new ScriptFinder();
+    const guard = new MemoryGuard(log, this.config.scriptMemoryPercent, finder);
+    this.memoryTimer = setInterval(() => guard.check(), 1_000);
+    const tamer = new CpuTamer(log, finder);
     this.reconcileTimer = setInterval(() => {
       this.admission.recheck();
-      tamer.check();
+      const found = finder.scan();
+      tamer.check(found);
+      guard.check(found);
       void this.reconcile();
     }, 4_000);
     // 附件三天后自动删除：启动时清一次，之后每小时一次
@@ -1149,9 +1247,13 @@ export class Gateway {
     });
   }
 
-  stop() {
+  /** 立即停止服务；返回的 Promise 在用量统计存好盘后完成 */
+  async stop(): Promise<void> {
     clearInterval(this.reconcileTimer);
     clearInterval(this.sweepTimer);
+    clearInterval(this.cleanupTimer);
+    clearInterval(this.archiveTimer);
+    clearInterval(this.memoryTimer);
     clearInterval(this.renewTimer);
     this.hub.closeAll();
     this.tunnels.closeAll();
@@ -1161,6 +1263,7 @@ export class Gateway {
     this.admin?.close();
     this.server?.close();
     this.plainServer?.close();
+    await Promise.all([this.usage.stop(), this.codexUsage.stop()]);
   }
 }
 

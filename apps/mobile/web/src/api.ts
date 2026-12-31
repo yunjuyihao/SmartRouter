@@ -19,7 +19,7 @@ import type {
   SessionSummary,
   UsageSummary,
 } from '@shared/types';
-import { runningList } from '@shared/types';
+import { fetchReplyImage, runningList } from '@shared/types';
 import { GatewayHttpError, MobileGateway } from './gateway';
 import { PhoneKeys } from './keys';
 import { call, keepsAliveInBackground } from './native';
@@ -289,6 +289,7 @@ export const api: ClientApi = {
         (r) => (typeof r?.dataUrl === 'string' && r.dataUrl.startsWith('data:image/') ? r.dataUrl : null),
         (e) => (e instanceof GatewayHttpError && e.status === 404 ? null : Promise.reject(e)),
       ),
+    replyImage: (sessionId, path, known) => fetchReplyImage((p) => http('GET', p, undefined, 90_000), sessionId, path, known),
     capturePhoto: async (onUpload) => {
       const to = requireClient();
       const [file] = await pickFiles('camera');

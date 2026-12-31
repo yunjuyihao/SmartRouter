@@ -15,6 +15,14 @@ describe('stripGuidance', () => {
     }
   });
 
+  it('tells the AI how to show pictures, with the way to fetch them from this computer', () => {
+    expect(block).toContain("`scp -F /cfg 'cf-1:C:/论文/图片.png' .`");
+    expect(block).toContain('`![说明](图片在服务器上的绝对路径)`');
+    expect(serverGuidance()).toContain('`![说明](图片在服务器上的绝对路径)`');
+    expect(serverGuidance()).not.toContain('scp');
+    expect(block).toContain('`C:\\...`');
+  });
+
   it('recognises the wording of older gateways', () => {
     const old = '本机是 MY-PC（`Windows`），当前项目文件夹是 `C:\\a`。\n\n需要操作项目时，通过 `ssh -F /c a` 连接本机。\n\n如果操作失败，先检查实际错误。';
     expect(stripGuidance(`你好\n\n${old}`)).toBe('你好');

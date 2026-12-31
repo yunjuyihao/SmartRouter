@@ -97,7 +97,7 @@ function markdownFor(node: Node): string {
   }
   if (tag === 'img') {
     const alt = (node.getAttribute('alt') || '').replace(/[\[\]]/g, '\\$&')
-    const src = node.getAttribute('src') || ''
+    const src = node.getAttribute('data-path') || node.getAttribute('src') || ''
     return src ? '![' + alt + '](<' + src.replace(/[<>\r\n]/g, '') + '>)' : alt
   }
   if (tag === 'ul' || tag === 'ol') {
